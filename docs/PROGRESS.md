@@ -3,6 +3,34 @@
 Everything below was produced by a command in this repo or on this machine. Claims that were not
 run are listed under "Not yet verified" instead of being assumed.
 
+## Native companion — AYN Thor endgame gate
+
+The native lower panel loaded [WES's US endgame save](https://gc-saves.com/container/150) in the isolated QA package. The retail Continue screen reported 48 snagged and 48 purified. All three tabs rendered live in Phenac City (room 119): two level-100 party members and 131 bag entries. The earlier blanket rejection was reproduced with a 99,999,999 balance, outside a parser-only seven-digit cap; the producer's wallet is a full unsigned 32-bit value.
+
+- Physical panel evidence: `build/native-companion-qol/04-qol-field-bottom.png`, `08-bag-items-bottom.png`, `09b-map-{base,plus,drag,reset}-bottom.png`, `05-qol-menu-bottom.png`. Pocket switching and paging worked; map Reset restored the original art pixels after zooming/panning.
+- R3 opened/closed the native menu, D-pad plus A changed the boost setting, and B returned to the companion. With the same game process running, manual 2× boost and the L+R toggle each raised guest retraces from about 60 to 120 per second and back. Native data remained populated.
+- After restart, the core skipped the two startup movies, and `11-save-after-restart-top.png` shows SAVE removed from the game's menu when disabled (compare `10-save-before-restart-top.png`). Battle Animations, Quick Moves and Quick Status acknowledged changes and persisted them; full per-move battle behavior is not part of the field test. No XD, map waypoint, or in-bag item use is claimed.
+- 647 JVM tests, both native companion tests, the portable options test, the ARMv7 link audit and both linked ARMv7 regression checks passed. The normal signed debug APK is `build/native-companion-qol/OrreLauncher-companion-debug.apk`. `verified-install.json` records exact package/core readback and original file preservation.
+
+## 2026-12-02 — Orre Fulldex chrome (launcher rewrite)
+
+Fulldex interaction model + palette applied to **this single-game Orre launcher only**. No SoulSilver
+multi-ROM surface, no Fulldex C++/JSON layout port — Compose stays; Fulldex supplies intents and look.
+
+| Change | Evidence |
+| --- | --- |
+| Theme: near-black `0B0B0C` / band `141416` / accent `E0242C` | `ui/theme/Theme.kt`; Thor screencap top bar RGB~(20,20,22), accent hairline red |
+| Top bar: `ORRE LAUNCHER` + red 2 dp band line | UI dump text `ORRE LAUNCHER`; `build/orre-fulldex-chrome/01-boot.png` |
+| Settings toggles: Off/On pills, A no-op, Set via pill | Gameplay dump shows `Off`/`On`; footer `A` → `Open`; unit tests |
+| On pill writes `skipMovies` | Before On: Off pill red; after On tap: `game-settings.json` `settings.skipMovies True`, `COLO_SKIP_MOVIES 1` |
+| SettingsRowsTest (Fulldex intents) | `./gradlew :app:testDebugUnitTest --tests …SettingsRowsTest` BUILD SUCCESSFUL, 36 tests |
+| Debug APK | `app/build/outputs/apk/debug/app-debug.apk` ~70 MB; installed on AYN Thor `192.168.69.59:40967` |
+
+Device evidence dir: `build/orre-fulldex-chrome/` (`01-boot` … `04-skip-movies-on`, ui dumps, game-settings.json).
+
+The native second screen is covered in the newer endgame gate above. Starting `MainActivity`
+while a game is already running remains a separate open issue.
+
 ## 0.0.1 — current verified state (2026-12-02)
 
 Measured on an AYN Thor (Adreno 740, Android 13, `armeabi-v7a`), on the exact core bundled in the

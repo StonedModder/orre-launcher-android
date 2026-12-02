@@ -7,24 +7,27 @@ main window.
 
 ## What the panel is
 
-A `Presentation` window owned by the main activity, hosting a Compose view. It is not an activity
-of its own: that choice avoids the task-reparenting and background-launch restrictions OEMs apply
-to activities started on a secondary display, keeps the lifecycle attached to the main window,
-and is the same shape other dual-screen apps use to drive a second panel.
+An Android `Presentation` on the second display whose content is drawn by native code
+(`app/src/main/cpp/`, built into `liborre_companion.so`). The renderer owns layout, hit testing and
+art; the Kotlin side owns the window and the commands.
 
 ```
-MainActivity ──owns──> SecondScreenController ──Presentation(display 1)──> CompanionPanel
-      │                        │                                              │
-      │                        └── DisplayManager.DisplayListener              │
-      │                                                                       │
-      └────────────── AppContainer (one process-wide state host) ─────────────┘
-                        StateFlow<LauncherState>, EventLog, CompanionHub
+MainActivity ──owns──> SecondScreenController ──Presentation(display 4)──> NativeCompanionView
+      │                        │                                                  │
+      │                        └── DisplayManager.DisplayListener                 │
+      │                                                                           ▼
+      └────────── AppContainer (one process-wide state host) ───────────> liborre_companion.so
+                        StateFlow<LauncherState>, EventLog, CompanionHub      (frames + touch)
 ```
 
-One state host, two windows. The panel never keeps its own copy of the disc, save list or task
-progress: it collects the same `StateFlow`s the main window collects, and sends commands back
-through `CompanionHub`. That is why the bottom screen is correct the instant the top screen
-changes, and why a backup started by tapping the bottom screen shows its progress on both.
+Two properties matter more than the diagram:
+
+- **The window is `FLAG_NOT_FOCUSABLE`.** Controller input keeps going to the game. The panel claims
+  a key press only while its menu is open, by intercepting matched down/up pairs in the game
+  activity's `dispatchKeyEvent`; every other press passes straight through untouched.
+- **The companion is read-only towards the game.** It samples a bounded record produced on the game
+  thread (`colo_companion_copy_v1`) and never dereferences guest memory. The only writes it makes
+  are the typed play-tool settings in `colo_companion_option_v1`.
 
 ## Modes
 
@@ -33,31 +36,42 @@ changes, and why a backup started by tapping the bottom screen shows its progres
 | Mode | Panel content |
 | --- | --- |
 | `OFF` | Nothing is created. The display is left to the system. |
-| `COMPANION` (default) | Header (banner, title, disc id, state chip) + tabs: **Status**, **Saves**, **Log**. |
-| `STATUS` | Only the status face, at larger type: big Play, disc/textures/core summary, task progress. |
-| `SAVES` | Only the save face, larger rows: the four newest saves and **Back up now**. |
+| `COMPANION` (default) | The full companion: Party, Bag, Map, and the play-tool menu. |
+| `STATUS` | The status face only, at larger type. |
+| `SAVES` | The save face only: the four newest saves and **Back up now**. |
 
-## What the panel shows that the top window cannot
+## Live companion pages
 
-The first version repeated the top window's setup facts, which is why it read as a tablet app with a
-spare screen attached. The panel now owns information the top window does not carry:
+Populated from the running game, so they are only meaningful once gameplay starts.
 
-- **The newest save's trainer/party line** and when it was written — the top screen only counts saves.
-- **One-tap backup** while the game runs (the top window is the game at that point).
-- **The disc's own art** behind everything: the 96×32 banner scaled and scrimmed, plus a strip of
-  real Pokémon sprites decoded from `poke_body.fsys` on the player's disc (hidden while a game runs,
-  so nothing decodes in competition with the game).
-- **The layout control** — the same toggle as the hardware hotkey, so the top window's frame can be
-  changed from the screen in your hands.
+| Page | What it shows |
+| --- | --- |
+| **Party** | Party order, decoded sprites, level, HP, current place and wallet. |
+| **Bag** | Pocket filters, item counts, scrolling and paging. Viewing never uses an item. |
+| **Map** | The disc's own Orre map, with the current place and room; zoom, pan, reset. |
+| **Menu** | Play tools, described below. Opening it does not pause the game. |
 
-`AUTO` layout now goes single-pane whenever a companion panel is live: the panel *is* the second
-surface, so splitting the top window in two as well would say everything twice. Forcing wide is
-still one tap or one key away.
+The menu opens by touch or by **R3**; D-pad selects, A changes, B/R3 closes. Touch targets and
+controller keys run through the same native command result, so the two paths cannot disagree.
 
-While the port is running (`LauncherState.gameRunning`), the status face switches to its
-playing layout: a calm "The native port is running your game" card, one-tap **Back up saves**, and the
-GameCube button cheat-sheet. On a Thor this is the panel's most useful moment — saves are one tap
-away without leaving the game.
+## Play tools
+
+| Tool | Effect |
+| --- | --- |
+| Fast-forward / Boost Rate / L+R Button | Manual boost for the session, a 2/3/4/6/8× game-clock multiplier, and hold vs toggle for the pad chord. |
+| Skip Movies | Movies report completion instead of playing. |
+| Battle Animations | A battle animation rate, or skip. |
+| Quick Moves / Quick Status | The port's existing Z-moves shortcut and shortened status sequences. |
+| Show FPS | Generated frames and guest retraces per second. |
+| Save Anywhere | Adds or removes the extra SAVE entry in the field menu **on the next run**. |
+
+Everything except the manual boost persists to `game-settings.json` through the same settings
+channel the launcher uses, so the panel and the Settings screen cannot drift apart. Toggling
+Save Anywhere never writes a save by itself.
+
+Supported game: retail US Colosseum (`GC6E01` revision 0). No game art, fonts or saves are
+packaged; the companion decodes them from the player's staged disc. The full contract and its
+limits are in [NATIVE-COMPANION.md](NATIVE-COMPANION.md).
 
 ## Choosing the display
 
@@ -78,7 +92,7 @@ The controller re-runs the policy on every `DisplayManager` callback, so:
 `Presentation.show()` throws `WindowManager.InvalidDisplayException` on displays an OEM has
 marked private to the system. That is caught, surfaced as `lastError`, and the app falls back to
 `CompanionActivity` — an ordinary secondary-display activity launched with
-`ActivityOptions.setLaunchDisplayId(displayId)` — which hosts the same `CompanionPanel` from the
+`ActivityOptions.setLaunchDisplayId(displayId)` — which hosts the same native view from the
 process-wide host. The fallback is also selectable manually in Settings for devices where the
 dialog lands on the wrong panel.
 
@@ -112,3 +126,7 @@ screenshots both displays, kills the overlay mid-session (proving the panel disa
 recreates it (proving it comes back), and writes the four PNGs plus a PASS/FAIL summary to
 `docs/screenshots/dual/`. `SecondScreenPolicyTest` covers the decision table on the JVM; the
 overlay run covers the window plumbing.
+
+An overlay display is not the same evidence as a physical panel: the companion draws with
+`ANativeWindow`, so its frames are only proven on hardware. The Thor captures are recorded in
+[PROGRESS.md](PROGRESS.md).

@@ -60,10 +60,11 @@ was built for the device:
 - **Browse the 3D Pokédex from your own disc** — the same species table, HSD models and
   animations the desktop launcher shows, running in an embedded WebView over the upstream parsing
   code instead of a risky re-implementation.
-- **Dual screen.** On an AYN Thor (or any device with a second display) the bottom panel is a
-  live companion: disc and Play, the four newest saves with one-tap backup, and the running log.
-  It reads the same state as the main window and sends real commands back. See
-  [docs/DUAL-SCREEN.md](docs/DUAL-SCREEN.md).
+- **Dual screen.** On an AYN Thor (or any device with a second display) the bottom panel becomes a
+  live companion drawn by native code: your party, the bag, the disc's own Orre map, and a play-tool
+  menu for fast-forward, movie skipping, battle speed, Quick Moves and Save Anywhere. It reads the
+  running game and never takes controller focus away from it. See
+  [docs/DUAL-SCREEN.md](docs/DUAL-SCREEN.md) and [docs/NATIVE-COMPANION.md](docs/NATIVE-COMPANION.md).
 - **Wide screens.** A two-column Play screen at ≥ 840 dp, a navigation rail from 600 dp, and a
   bottom bar below that. Nothing is drawn under a hinge or cutout.
 
@@ -137,7 +138,7 @@ builds without Node. Rebuilding it requires Node 20+ and records the upstream fi
 | --- | --- |
 | `app/src/main/java/dev/stonedmodder/colosseum/core/` | models, contracts, disc/save/texture/native-core logic, app container |
 | `.../ui/main/` | adaptive shell, Play, Saves, Settings, Guide |
-| `.../display/`, `.../ui/companion/` | second-screen policy, controller, companion panel |
+| `.../display/`, `app/src/main/cpp/` | second-screen policy, controller, native companion |
 | `.../pokedex/` | `DiscBridge` JS interface and the Compose WebView host |
 | `web/` | vendored upstream JS parsing modules, host page, esbuild, headless tests |
 | `port/` | the Android core delta: patches against the port tree, the tests that prove them, and the write-up of the four defects that took the title from black to 60 FPS |
