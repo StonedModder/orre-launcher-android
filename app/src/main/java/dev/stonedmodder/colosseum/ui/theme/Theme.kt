@@ -21,62 +21,83 @@ import androidx.core.view.WindowCompat
 import dev.stonedmodder.colosseum.core.ThemeMode
 
 /**
- * The launcher's visual language, carried over from the Electron build: a deep blue-grey canvas,
- * one indigo accent, hairline borders, and 14 dp corners. Sized for a handheld at arm's length,
- * so the base type scale is one step up from Material's phone defaults.
+ * Orre Launcher visual language, taken from Fulldex's single-game chrome and stripped of multi-game
+ * library colours: near-black canvas, one red accent band, dim grey labels, white selected text.
+ *
+ * Fulldex tokens (launcher.h Theme defaults):
+ *   bg 0x0B0B0C, band 0x141416, accent/bandLine 0xE0242C, tile 0x1A1A1D,
+ *   name 0xB8B8BC, nameSel 0xFFFFFF, sub 0x707076, subSel 0xE0242C, hint 0x8A8A90.
  */
+object OrreColors {
+    val Bg = Color(0xFF0B0B0C)
+    val Band = Color(0xFF141416)
+    val Accent = Color(0xFFE0242C)
+    val Tile = Color(0xFF1A1A1D)
+    val TileRaised = Color(0xFF222226)
+    val Name = Color(0xFFB8B8BC)
+    val NameSelected = Color(0xFFFFFFFF)
+    val Sub = Color(0xFF707076)
+    val SubSelected = Color(0xFFE0242C)
+    val Hint = Color(0xFF8A8A90)
+    val Outline = Color(0xFF2A2A2E)
+    val Good = Color(0xFF8FE3A2)
+    val Warn = Color(0xFFF2C46B)
+    val Bad = Color(0xFFF2A08A)
+}
+
 private val DarkColors = darkColorScheme(
-    primary = Color(0xFF8FA8FF),
-    onPrimary = Color(0xFF0B1030),
-    primaryContainer = Color(0xFF2A3468),
-    onPrimaryContainer = Color(0xFFDCE3FF),
-    secondary = Color(0xFF9BE7C4),
+    primary = OrreColors.Accent,
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFF3A1014),
+    onPrimaryContainer = Color(0xFFFFDAD6),
+    secondary = OrreColors.Good,
     onSecondary = Color(0xFF06281B),
     secondaryContainer = Color(0xFF1E4436),
     onSecondaryContainer = Color(0xFFC8F5E1),
-    tertiary = Color(0xFFFFC98B),
+    tertiary = OrreColors.Warn,
     onTertiary = Color(0xFF2B1600),
-    background = Color(0xFF0E1016),
-    onBackground = Color(0xFFE7EAF3),
-    surface = Color(0xFF141824),
-    onSurface = Color(0xFFE7EAF3),
-    surfaceVariant = Color(0xFF1D2231),
-    onSurfaceVariant = Color(0xFFC3CADD),
-    surfaceContainer = Color(0xFF171C29),
-    surfaceContainerHigh = Color(0xFF1C2231),
-    surfaceContainerHighest = Color(0xFF222939),
-    outline = Color(0xFF39415A),
-    outlineVariant = Color(0xFF262D40),
-    error = Color(0xFFFF8A8A),
+    background = OrreColors.Bg,
+    onBackground = OrreColors.NameSelected,
+    surface = OrreColors.Band,
+    onSurface = OrreColors.NameSelected,
+    surfaceVariant = OrreColors.Tile,
+    onSurfaceVariant = OrreColors.Name,
+    surfaceContainer = OrreColors.Band,
+    surfaceContainerLow = OrreColors.Bg,
+    surfaceContainerHigh = OrreColors.Tile,
+    surfaceContainerHighest = OrreColors.TileRaised,
+    outline = OrreColors.Outline,
+    outlineVariant = Color(0xFF1F1F22),
+    error = OrreColors.Bad,
     onError = Color(0xFF3A0505),
     errorContainer = Color(0xFF4A1414),
     onErrorContainer = Color(0xFFFFD9D9),
-    inverseSurface = Color(0xFFE7EAF3),
-    inverseOnSurface = Color(0xFF141824)
+    inverseSurface = OrreColors.NameSelected,
+    inverseOnSurface = OrreColors.Bg
 )
 
 private val LightColors = lightColorScheme(
-    primary = Color(0xFF3C56C4),
+    primary = Color(0xFFB71C1C),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFDCE2FF),
-    onPrimaryContainer = Color(0xFF0A1650),
+    primaryContainer = Color(0xFFFFDAD6),
+    onPrimaryContainer = Color(0xFF410002),
     secondary = Color(0xFF1F6B4F),
     onSecondary = Color.White,
     secondaryContainer = Color(0xFFC8F5E1),
     onSecondaryContainer = Color(0xFF06281B),
     tertiary = Color(0xFF8A5200),
     onTertiary = Color.White,
-    background = Color(0xFFF7F8FC),
-    onBackground = Color(0xFF141824),
+    background = Color(0xFFF7F5F5),
+    onBackground = Color(0xFF1A1A1D),
     surface = Color.White,
-    onSurface = Color(0xFF141824),
-    surfaceVariant = Color(0xFFE8EBF4),
-    onSurfaceVariant = Color(0xFF454C63),
-    surfaceContainer = Color(0xFFF1F3F9),
-    surfaceContainerHigh = Color(0xFFEAEDF5),
-    surfaceContainerHighest = Color(0xFFE2E6F0),
-    outline = Color(0xFFB6BDD1),
-    outlineVariant = Color(0xFFD5DAE8),
+    onSurface = Color(0xFF1A1A1D),
+    surfaceVariant = Color(0xFFEDE8E8),
+    onSurfaceVariant = Color(0xFF524343),
+    surfaceContainer = Color(0xFFF3EEEE),
+    surfaceContainerHigh = Color(0xFFEDE8E8),
+    surfaceContainerHighest = Color(0xFFE7E2E2),
+    outline = Color(0xFF857373),
+    outlineVariant = Color(0xFFD8C2C1),
     error = Color(0xFFB3261E),
     onError = Color.White,
     errorContainer = Color(0xFFFFDAD6),
@@ -84,11 +105,11 @@ private val LightColors = lightColorScheme(
 )
 
 private val AppShapes = Shapes(
-    extraSmall = RoundedCornerShape(6.dp),
-    small = RoundedCornerShape(9.dp),
-    medium = RoundedCornerShape(14.dp),
-    large = RoundedCornerShape(20.dp),
-    extraLarge = RoundedCornerShape(28.dp)
+    extraSmall = RoundedCornerShape(4.dp),
+    small = RoundedCornerShape(6.dp),
+    medium = RoundedCornerShape(10.dp),
+    large = RoundedCornerShape(14.dp),
+    extraLarge = RoundedCornerShape(20.dp)
 )
 
 private val AppTypography = Typography(
@@ -107,18 +128,20 @@ private val AppTypography = Typography(
     labelSmall = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 15.sp)
 )
 
-/** Spacing and sizing tokens shared by both UI surfaces, so the companion panel matches. */
+/** Spacing sized for a handheld at arm's length (Fulldex row heights, not phone chips). */
 object Dimens {
     val gutter = 20.dp
-    val cardCorner = 14.dp
+    val cardCorner = 10.dp
     val cardPadding = 18.dp
-    val sectionGap = 18.dp
-    val touchTarget = 48.dp
-    val railWidth = 96.dp
-    val bannerHeight = 132.dp
+    val sectionGap = 14.dp
+    /** Thumb-stick target — Fulldex settings rows are never cursor-sized. */
+    val touchTarget = 56.dp
+    val railWidth = 104.dp
+    val bannerHeight = 148.dp
     val companionPadding = 14.dp
-    /** Content never grows wider than this on a tablet; it centres instead of stretching. */
     val maxContentWidth = 760.dp
+    /** Fulldex accent hairline under the top band. */
+    val accentLine = 2.dp
 }
 
 @Composable

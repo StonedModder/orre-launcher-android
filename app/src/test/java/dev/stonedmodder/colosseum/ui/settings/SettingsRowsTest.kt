@@ -15,10 +15,8 @@ import java.lang.reflect.Modifier
 /**
  * The five pages, asserted as data.
  *
- * The rows are built by pure functions, so every claim the UI makes about a control — its label, its
- * current value, and which setting it writes — can be checked on the JVM. The rule this file exists
- * to enforce is the one a screenshot cannot: **a row that draws is a row that writes**, and it writes
- * the setting it names and nothing else.
+ * Fulldex intent model: A only opens ACTION rows. TOGGLE / CHOICE / SLIDER change through Step
+ * (pad Left/Right) or Set (touch on pill/chevron/track). A on those is a no-op.
  */
 class SettingsRowsTest {
 
@@ -95,21 +93,75 @@ class SettingsRowsTest {
         )
     }
 
-    // ---------------------------------------------------------------- no placebo
+    // ---------------------------------------------------------------- Fulldex intents
 
     @Test
-    fun `A on every enabled row saves a change to the setting it names`() {
-        // Two kinds are checked by their own tests below: a control row asks for a button instead of
-        // writing (the write happens on the captured press), and the renderer row has one option and
-        // writes the value it already holds.
+    fun `A is a no-op on every value row`() {
+        for (page in allPages(GameSettings())) {
+            for (row in page.rows) {
+                if (row.kind == RowKind.ACTION) continue
+                val recorder = Recorder()
+                val target = rowsOf(rebuild(page.page, recorder)).first { it.key == row.key }
+                target.onActivate()
+                assertTrue(
+                    "${page.page} '${row.key}' must not write on A (Fulldex: A only opens)",
+                    recorder.saves.isEmpty()
+                )
+                assertEquals(GameSettings(), recorder.current)
+            }
+        }
+    }
+
+    @Test
+    fun `A on every ACTION row opens without writing a stray field`() {
+        for (page in allPages(GameSettings())) {
+            for (row in page.rows) {
+                if (row.kind != RowKind.ACTION || !row.enabled) continue
+                if (row.key.startsWith("padBindings.")) continue // capture asks, does not write yet
+                val recorder = Recorder(
+                    if (row.key == "padBindings") {
+                        GameSettings(padBindings = mapOf("A" to listOf("PAD_B")))
+                    } else {
+                        GameSettings()
+                    }
+                )
+                val target = rowsOf(rebuild(page.page, recorder)).first { it.key == row.key }
+                target.onActivate()
+                if (recorder.saves.isEmpty()) continue
+                val changed = changedFields(
+                    if (row.key == "padBindings") {
+                        GameSettings(padBindings = mapOf("A" to listOf("PAD_B")))
+                    } else {
+                        GameSettings()
+                    },
+                    recorder.current
+                )
+                assertTrue(
+                    "${page.page} '${row.key}' changed ${changed - allowed(row.key)}",
+                    changed.all { it in allowed(row.key) }
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `step or set on every enabled value row saves only the setting it names`() {
         for (page in allPages(GameSettings())) {
             for (row in page.rows) {
                 if (!row.enabled) continue
-                if (row.key == "renderer" || row.key.startsWith("padBindings.")) continue
+                if (row.kind == RowKind.ACTION) continue
+                if (row.key == "renderer") continue // single option; step may rewrite the same value
                 val recorder = Recorder()
-                val fresh = rebuild(page.page, recorder)
-                val target = rowsOf(fresh).first { it.key == row.key }
-                target.onActivate()
+                val target = rowsOf(rebuild(page.page, recorder)).first { it.key == row.key }
+                when (row.kind) {
+                    RowKind.TOGGLE -> target.onSet?.invoke(if (row.value == "On") 0 else 1)
+                    RowKind.CHOICE, RowKind.SLIDER -> {
+                        // Prefer +1; if already at the high end (resolution 4×), try -1.
+                        target.onStep?.invoke(1)
+                        if (recorder.saves.isEmpty()) target.onStep?.invoke(-1)
+                    }
+                    RowKind.ACTION -> Unit
+                }
                 val changed = changedFields(GameSettings(), recorder.current)
                 assertTrue("${page.page} '${row.key}' saved nothing", recorder.saves.isNotEmpty())
                 assertTrue(
@@ -143,8 +195,6 @@ class SettingsRowsTest {
     @Test
     fun `a step moves the value it shows`() {
         val recorder = Recorder()
-        // A row is built from one snapshot of the settings, so a second press needs a second row:
-        // that is exactly what the page does on every recomposition.
         val deadzoneUp = rowsOf(controlsSections(recorder.current, recorder.edit, null, { }))
             .first { it.key == "stickDeadzone" }
         deadzoneUp.onStep?.invoke(1)
@@ -165,11 +215,25 @@ class SettingsRowsTest {
     }
 
     @Test
+    fun `Off and On pills Set a toggle without A`() {
+        val recorder = Recorder(GameSettings(skipMovies = false))
+        val row = rowsOf(gameplaySections(recorder.current, recorder.edit)).first { it.key == "skipMovies" }
+        assertEquals(RowKind.TOGGLE, row.kind)
+        row.onActivate()
+        assertTrue(recorder.saves.isEmpty())
+        row.onSet?.invoke(1)
+        assertTrue(recorder.lastSave().skipMovies)
+        val on = rowsOf(gameplaySections(recorder.current, recorder.edit)).first { it.key == "skipMovies" }
+        on.onSet?.invoke(0)
+        assertFalse(recorder.lastSave().skipMovies)
+    }
+
+    @Test
     fun `the renderer row writes the one backend this device has`() {
         val recorder = Recorder(GameSettings(renderer = "vulkan"))
         val row = rowsOf(graphicsSections(recorder.current, recorder.edit)).first { it.key == "renderer" }
         assertEquals("vulkan (not built here)", row.value)
-        row.onActivate()
+        row.onStep?.invoke(1)
         assertEquals(GameSettings.RENDERER_GLES3, recorder.lastSave().renderer)
         val after = rowsOf(graphicsSections(recorder.current, recorder.edit)).first { it.key == "renderer" }
         assertEquals("OpenGL ES 3", after.value)
@@ -181,7 +245,6 @@ class SettingsRowsTest {
         assertEquals(listOf("PAD_X"), bound?.padBindings?.get("A"))
         assertEquals(emptySet<String>(), changedFields(GameSettings(), bound!!) - "padBindings")
 
-        // A reaches the page as DPAD_CENTER, and B and BACK cancel instead of binding.
         assertEquals(listOf("PAD_A"), bindKey(GameSettings(), "Y", PadKeys.DPAD_CENTER)?.padBindings?.get("Y"))
         assertNull(bindKey(GameSettings(), "A", PadKeys.BUTTON_B))
         assertNull(bindKey(GameSettings(), "A", PadKeys.BACK))
@@ -192,7 +255,7 @@ class SettingsRowsTest {
     fun `picking a preset writes every picture key it sets`() {
         val recorder = Recorder()
         val preset = rowsOf(graphicsSections(recorder.current, recorder.edit)).first { it.key == "graphicsPreset" }
-        preset.onActivate()
+        preset.onStep?.invoke(1)
         val saved = recorder.lastSave()
         assertEquals(GraphicsPreset.LOW, saved.graphicsPreset)
         assertEquals(1, saved.resolution)
@@ -204,9 +267,9 @@ class SettingsRowsTest {
     fun `changing a picture key after a preset reads back as Custom`() {
         val recorder = Recorder()
         val preset = rowsOf(graphicsSections(recorder.current, recorder.edit)).first { it.key == "graphicsPreset" }
-        preset.onActivate()
+        preset.onStep?.invoke(1)
         val msaa = rowsOf(graphicsSections(recorder.current, recorder.edit)).first { it.key == "msaa" }
-        msaa.onActivate()
+        msaa.onStep?.invoke(1)
         assertEquals(GraphicsPreset.CUSTOM, recorder.current.graphicsPreset)
         val shown = rowsOf(graphicsSections(recorder.current, recorder.edit)).first { it.key == "graphicsPreset" }
         assertEquals("Custom", shown.value)
@@ -220,7 +283,7 @@ class SettingsRowsTest {
         val recorder = Recorder(GameSettings(presentFilter = PresentFilter.FSR, fsrMode = FsrMode.QUALITY))
         val fsr = rowsOf(graphicsSections(recorder.current, recorder.edit)).first { it.key == "fsrMode" }
         assertTrue(fsr.enabled)
-        fsr.onActivate()
+        fsr.onStep?.invoke(1)
         assertEquals(FsrMode.BALANCED, recorder.lastSave().fsrMode)
     }
 
@@ -233,6 +296,7 @@ class SettingsRowsTest {
         val recorder = Recorder(changed)
         val reset = rowsOf(controlsSections(recorder.current, recorder.edit, null, { })).last { it.key == "padBindings" }
         assertTrue(reset.enabled)
+        assertEquals(RowKind.ACTION, reset.kind)
         assertEquals("1 changed", reset.value)
         reset.onActivate()
         assertTrue(recorder.lastSave().padBindings.isEmpty())
@@ -272,7 +336,9 @@ class SettingsRowsTest {
     fun `A on a control row asks for a button rather than binding one`() {
         var asked: String? = null
         val rows = rowsOf(controlsSections(GameSettings(), { }, null, onCapture = { asked = it }))
-        rows.first { it.key == "padBindings.Z" }.onActivate()
+        val row = rows.first { it.key == "padBindings.Z" }
+        assertEquals(RowKind.ACTION, row.kind)
+        row.onActivate()
         assertEquals("Z", asked)
     }
 
@@ -294,7 +360,7 @@ class SettingsRowsTest {
         val on = rowsOf(audioSections(recorder.current, recorder.edit)).first { it.key == "volumeCries" }
         assertTrue(on.enabled)
         assertEquals("50%", on.value)
-        on.onActivate()
+        on.onStep?.invoke(1)
         assertEquals(55, recorder.lastSave().volumeCries)
     }
 
@@ -306,7 +372,7 @@ class SettingsRowsTest {
         assertEquals("60 fps (default)", row.value)
         val recorder = Recorder()
         val fresh = rowsOf(displaySections(recorder.current, recorder.edit)).first { it.key == "frameRate" }
-        fresh.onActivate()
+        fresh.onStep?.invoke(1)
         assertEquals(120, recorder.lastSave().frameRate)
     }
 
@@ -338,7 +404,6 @@ class SettingsRowsTest {
         else -> audioSections(recorder.current, recorder.edit)
     }
 
-    /** The `GameSettings` fields that differ between two values, read by reflection on the data class. */
     private fun changedFields(a: GameSettings, b: GameSettings): Set<String> {
         val changed = linkedSetOf<String>()
         for (field in GameSettings::class.java.declaredFields) {

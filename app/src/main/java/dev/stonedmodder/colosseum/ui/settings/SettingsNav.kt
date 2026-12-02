@@ -56,8 +56,10 @@ object RowSteps {
     fun <T> step(options: List<T>, current: T, delta: Int): T {
         if (options.isEmpty()) return current
         val at = options.indexOf(current)
-        val from = if (at >= 0) at else 0
-        return options[(from + delta).coerceIn(0, options.lastIndex)]
+        // A value outside the list (Custom preset, desktop-only rate) lands on the first option
+        // on +1 and the last on -1 — same first-press rule as [cycle], without wrapping after that.
+        if (at < 0) return options[if (delta >= 0) 0 else options.lastIndex]
+        return options[(at + delta).coerceIn(0, options.lastIndex)]
     }
 
     fun <T> cycle(options: List<T>, current: T, delta: Int = 1): T {

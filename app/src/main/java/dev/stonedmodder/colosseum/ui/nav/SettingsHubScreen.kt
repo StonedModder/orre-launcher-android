@@ -58,9 +58,9 @@ fun SettingsHubScreen(
 
     ScreenBody(modifier) {
         ScreenHeader(
-            eyebrow = "Preferences",
+            eyebrow = "Orre Launcher",
             title = "Settings",
-            description = "Five pages, one per part of the game. Start is this page from anywhere."
+            description = "Five pages for this Colosseum / XD install. Start returns here from anywhere."
         )
 
         Panel {

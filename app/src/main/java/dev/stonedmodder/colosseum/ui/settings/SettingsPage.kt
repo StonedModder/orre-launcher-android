@@ -39,7 +39,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -68,18 +67,24 @@ import java.util.Locale
 /** The minimum height of a settings row: thumb-stick sized, not cursor sized. */
 val RowHeight = 56.dp
 
-/** What a row does when A is pressed on it. */
+/**
+ * What a row does under the Fulldex intent model.
+ *
+ * - TOGGLE / CHOICE / SLIDER: value changes via Step (pad Left/Right) or Set (touch on pill/
+ *   chevron/track). A is a no-op — there is no Open intent on these rows.
+ * - ACTION: A / tap opens (Open intent).
+ */
 enum class RowKind {
-    /** Flips a boolean; the row shows On/Off and a switch that only mirrors it. */
+    /** Boolean. Off/On pills are the hit targets; the row name only focuses. */
     TOGGLE,
 
-    /** One of a list; left/right and A move through it, and the value is always shown. */
+    /** One of a list; chevrons step; the value is always shown. */
     CHOICE,
 
-    /** A number in a range; left/right step it, and A steps it forward. */
+    /** A number in a range; left/right step it. */
     SLIDER,
 
-    /** A command (reset the bindings, choose a button); the value says what it will do. */
+    /** A command (reset the bindings, choose a button); A opens it. */
     ACTION
 }
 
@@ -91,6 +96,9 @@ enum class RowKind {
  * @property value the current value, already formatted: the player must be able to read it.
  * @property fraction the fill of a slider's bar, or null for the other kinds.
  * @property onStep left/right: -1 or +1. Null when the row has no second dimension.
+ * @property onSet direct value write from a touch (pill index, choice index, slider raw). Null
+ *   when the row only steps.
+ * @property onActivate Open intent (A / tap on an ACTION). Empty for value rows.
  */
 data class RowSpec(
     val key: String,
@@ -101,7 +109,8 @@ data class RowSpec(
     val enabled: Boolean = true,
     val fraction: Float? = null,
     val onActivate: () -> Unit = {},
-    val onStep: ((Int) -> Unit)? = null
+    val onStep: ((Int) -> Unit)? = null,
+    val onSet: ((Int) -> Unit)? = null
 )
 
 /** A titled group of rows, as the desktop's `group-title` + `.settings-group` pair. */
@@ -220,8 +229,11 @@ fun SettingsPage(
                         }
 
                         PageAction.ACTIVATE -> {
-                            if (row != null && row.enabled) row.onActivate()
-                            row != null
+                            // Fulldex: A only opens. Value rows have an empty onActivate.
+                            if (row != null && row.enabled && row.kind == RowKind.ACTION) {
+                                row.onActivate()
+                            }
+                            row != null && row.kind == RowKind.ACTION
                         }
 
                         PageAction.PREVIOUS_PAGE -> {
@@ -319,8 +331,14 @@ private fun SettingRowView(
         else -> BorderStroke(1.dp, scheme.outlineVariant)
     }
     val tone = when {
-        focused -> scheme.primaryContainer.copy(alpha = 0.42f)
-        else -> scheme.surfaceContainer
+        focused -> scheme.primaryContainer.copy(alpha = 0.55f)
+        else -> scheme.surfaceContainerHigh
+    }
+    // Fulldex: the row name focuses; only ACTION rows open on a whole-row tap. Value rows open
+    // nothing from the label — the visible control (pill, chevron) is the hit target.
+    val rowClick: () -> Unit = {
+        onFocus()
+        if (row.kind == RowKind.ACTION && row.enabled) onActivate()
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Surface(
@@ -328,7 +346,7 @@ private fun SettingRowView(
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = RowHeight)
                 .focusProperties { canFocus = false }
-                .clickable(enabled = row.enabled, onClickLabel = row.label, onClick = onActivate),
+                .clickable(enabled = row.enabled, onClickLabel = row.label, onClick = rowClick),
             shape = MaterialTheme.shapes.small,
             color = tone,
             border = border
@@ -336,23 +354,28 @@ private fun SettingRowView(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // A focused row gets a bar the eye finds without reading; the colour alone is not
-                // enough at arm's length on a 1080p panel.
                 Box(
                     Modifier
                         .width(3.dp)
                         .height(28.dp)
-                        .background(if (focused) scheme.primary else scheme.outlineVariant, RoundedCornerShape(2.dp))
+                        .background(
+                            if (focused) scheme.primary else scheme.outlineVariant,
+                            RoundedCornerShape(2.dp)
+                        )
                 )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         row.label,
                         style = MaterialTheme.typography.titleSmall,
-                        color = if (row.enabled) scheme.onSurface else scheme.onSurfaceVariant.copy(alpha = 0.55f),
+                        color = if (row.enabled) {
+                            if (focused) scheme.onSurface else scheme.onSurface.copy(alpha = 0.92f)
+                        } else {
+                            scheme.onSurfaceVariant.copy(alpha = 0.55f)
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -368,52 +391,120 @@ private fun SettingRowView(
                     }
                 }
 
-                if (row.kind == RowKind.TOGGLE) {
-                    Text(
-                        row.value,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (row.value == "On") scheme.secondary else scheme.onSurfaceVariant,
-                        fontWeight = FontWeight.SemiBold
+                when (row.kind) {
+                    RowKind.TOGGLE -> TogglePills(
+                        on = row.value == "On",
+                        enabled = row.enabled,
+                        onFocus = onFocus,
+                        onSet = { next -> row.onSet?.invoke(if (next) 1 else 0) }
                     )
-                    Switch(checked = row.value == "On", onCheckedChange = null, enabled = row.enabled)
-                } else {
-                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    RowKind.CHOICE, RowKind.SLIDER -> {
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                if (capturing) "Press a button\u2026" else row.value,
+                                style = MaterialTheme.typography.titleSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = when {
+                                    capturing -> scheme.tertiary
+                                    row.enabled -> scheme.primary
+                                    else -> scheme.onSurfaceVariant
+                                },
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                            val fraction = row.fraction
+                            if (fraction != null) {
+                                LinearProgressIndicator(
+                                    progress = { fraction },
+                                    modifier = Modifier.width(96.dp).height(4.dp),
+                                    color = scheme.primary,
+                                    trackColor = scheme.outlineVariant
+                                )
+                            } else if (row.onStep != null && !capturing) {
+                                Text(
+                                    "\u2039  \u203A",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = scheme.onSurfaceVariant.copy(alpha = 0.8f)
+                                )
+                            }
+                        }
+                    }
+                    RowKind.ACTION -> {
                         Text(
                             if (capturing) "Press a button\u2026" else row.value,
                             style = MaterialTheme.typography.titleSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = if (capturing) {
-                                scheme.tertiary
-                            } else if (row.enabled) {
-                                scheme.primary
-                            } else {
-                                scheme.onSurfaceVariant
+                            color = when {
+                                capturing -> scheme.tertiary
+                                row.enabled -> scheme.primary
+                                else -> scheme.onSurfaceVariant
                             },
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1
                         )
-                        val fraction = row.fraction
-                        if (fraction != null) {
-                            LinearProgressIndicator(
-                                progress = { fraction },
-                                modifier = Modifier.width(96.dp).height(4.dp)
-                            )
-                        } else if (row.onStep != null && !capturing) {
-                            Text(
-                                "\u2039  \u203A",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = scheme.onSurfaceVariant.copy(alpha = 0.8f)
-                            )
-                        }
                     }
                 }
             }
         }
-        // Touch: a tap on the left half steps back, the right half steps forward - the same two
-        // gestures the d-pad has, so a finger and a stick do the same thing.
-        if (row.onStep != null && row.enabled) {
+        // Touch: left half steps back, right half steps forward — same two gestures as the d-pad.
+        if (row.onStep != null && row.enabled && row.kind != RowKind.TOGGLE) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 StepZone("\u2039", Modifier.weight(1f)) { onFocus(); onStep(-1) }
                 StepZone("\u203A", Modifier.weight(1f)) { onFocus(); onStep(1) }
+            }
+        }
+    }
+}
+
+/**
+ * Fulldex Off/On pair. Each pill is its own Set target; tapping the row name only focuses.
+ */
+@Composable
+private fun TogglePills(
+    on: Boolean,
+    enabled: Boolean,
+    onFocus: () -> Unit,
+    onSet: (Boolean) -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf(false to "Off", true to "On").forEach { (value, label) ->
+            val selected = on == value
+            Surface(
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 36.dp, minWidth = 52.dp)
+                    .focusProperties { canFocus = false }
+                    .clickable(enabled = enabled) {
+                        onFocus()
+                        onSet(value)
+                    },
+                shape = RoundedCornerShape(8.dp),
+                color = when {
+                    selected && enabled -> scheme.primary
+                    selected -> scheme.primary.copy(alpha = 0.4f)
+                    else -> scheme.surfaceVariant.copy(alpha = 0.55f)
+                },
+                border = BorderStroke(
+                    1.dp,
+                    if (selected) scheme.primary else scheme.outlineVariant
+                )
+            ) {
+                Box(
+                    Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        label,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = when {
+                            selected && enabled -> scheme.onPrimary
+                            selected -> scheme.onPrimary.copy(alpha = 0.7f)
+                            else -> scheme.onSurfaceVariant
+                        }
+                    )
+                }
             }
         }
     }
@@ -492,7 +583,7 @@ private fun PromptBar(
             } else {
                 Prompt("▲▼", "Row")
                 Prompt("◀▶", "Adjust")
-                Prompt("A", "Change")
+                Prompt("A", "Open")
                 Prompt("B", "Back")
                 if (onPageDelta != null) Prompt("LB/RB", pageLabel ?: "Page")
             }

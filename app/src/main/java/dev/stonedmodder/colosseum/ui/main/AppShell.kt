@@ -53,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.PaddingValues
 import dev.stonedmodder.colosseum.core.LauncherState
 import dev.stonedmodder.colosseum.core.LogLine
@@ -260,26 +261,37 @@ private fun AppTopBar(
             ) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
+                    color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(28.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Filled.PlayArrow,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(18.dp)
+                        Text(
+                            "O",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimary
                         )
                     }
                 }
-                Text(
-                    if (compact) "Orre" else "Orre Launcher",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Column(Modifier.weight(1f, fill = false)) {
+                    if (!compact) {
+                        Text(
+                            "ORRE LAUNCHER",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.4.sp
+                        )
+                    }
+                    Text(
+                        if (compact) "Orre" else "Colosseum",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 if (disc != null) {
                     StatusChip(
                         text = gameIdLine(disc.gameId, disc.revision) ?: disc.format.label,
@@ -320,8 +332,8 @@ private fun AppTopBar(
                     }
                 }
             }
-            // Hairline under the bar, matching the desktop title bar.
-            Box(Modifier.fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.outlineVariant))
+            // Fulldex accent hairline under the top band.
+            Box(Modifier.fillMaxWidth().height(2.dp).background(MaterialTheme.colorScheme.primary))
         }
     }
 }
@@ -366,9 +378,11 @@ private fun AppNavigationRail(page: StartPage, onPageChange: (StartPage) -> Unit
         header = {
             if (!dense) {
                 Text(
-                    "MENU",
+                    "ORRE",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.6.sp,
                     modifier = Modifier.padding(top = 12.dp, bottom = 4.dp)
                 )
             }
