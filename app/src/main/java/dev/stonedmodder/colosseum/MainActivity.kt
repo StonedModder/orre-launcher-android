@@ -36,7 +36,6 @@ import dev.stonedmodder.colosseum.core.install.InstallOutcome
 import dev.stonedmodder.colosseum.display.CompanionReopenAffordance
 import dev.stonedmodder.colosseum.display.SecondScreenController
 import dev.stonedmodder.colosseum.pokedex.DiscFileBridge
-import dev.stonedmodder.colosseum.ui.companion.CompanionPanel
 import dev.stonedmodder.colosseum.ui.main.PokedexScreen
 import dev.stonedmodder.colosseum.ui.main.UIActions
 import dev.stonedmodder.colosseum.ui.main.WideScreen
@@ -48,7 +47,6 @@ import dev.stonedmodder.colosseum.ui.nav.ShellNavigator
 import dev.stonedmodder.colosseum.ui.nav.ShellRoute
 import dev.stonedmodder.colosseum.ui.theme.ColosseumTheme
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
 
 /**
@@ -79,16 +77,6 @@ class MainActivity : ComponentActivity() {
      */
     private val shellKeys = ShellKeyRouter()
 
-    /**
-     * The disc's art, loaded from cache at startup and refreshed after a disc is chosen.
-     *
-     * It aliases the container's flow rather than keeping its own copy: the second-screen fallback
-     * activity has no main window to hand it art, so the container is the one place both hosts can
-     * read the same value from.
-     */
-    private val artFlow: MutableStateFlow<dev.stonedmodder.colosseum.art.GameArt?>
-        get() = container.art
-
     /** Set when the player taps Export, consumed by the document creator's result. */
     private var pendingExport: SaveSlot? = null
 
@@ -118,11 +106,7 @@ class MainActivity : ComponentActivity() {
 
     private val chooseDisc = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@registerForActivityResult
-        lifecycleScope.launch {
-            repository.pickDisc(uri.toString())
-            // The panel's art is per disc: a new one must not keep showing the old banner.
-            refreshArt(force = true)
-        }
+        lifecycleScope.launch { repository.pickDisc(uri.toString()) }
     }
 
     private val importSaves = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -177,31 +161,11 @@ class MainActivity : ComponentActivity() {
         nav.onRouteChanged = ::rememberPage
 
         pendingReopen = intent.getBooleanExtra(EXTRA_REOPEN_COMPANION, false)
-        artFlow.value = container.gameArt.load()
-        lifecycleScope.launch {
-            repository.refresh()
-            refreshArt()
-        }
+        lifecycleScope.launch { repository.refresh() }
 
         secondScreen = SecondScreenController(
             activity = this,
             host = container,
-            content = { host ->
-                val state by host.repository.state.collectAsState()
-                val lines by host.log.lines.collectAsState()
-                val art by artFlow.collectAsState()
-                val live by container.companion.live.collectAsState()
-                ColosseumTheme(state.settings.theme) {
-                    CompanionPanel(
-                        state = state,
-                        log = lines,
-                        mode = state.settings.secondScreenMode,
-                        onCommand = host.hub::send,
-                        art = art,
-                        live = live
-                    )
-                }
-            },
             modeProvider = { repository.state.value.settings.secondScreenMode }
         )
 
@@ -663,23 +627,6 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }, 2_500)
-    }
-
-    /**
-     * Reads the current disc's art (banner, palette, sprites) and publishes it to the panel.
-     *
-     * Cached art comes back with no disc read at all, so this is safe to call on every start; the
-     * extraction itself spins a WebView, which is why it never runs inside composition.
-     */
-    private suspend fun refreshArt(force: Boolean = false) {
-        val uri = repository.state.value.disc?.uri
-        if (uri == null) {
-            artFlow.value = null
-            return
-        }
-        artFlow.value = container.gameArt.refresh(uri, force) { line ->
-            repository.log(LogLevel.INFO, line)
-        }
     }
 
     /**

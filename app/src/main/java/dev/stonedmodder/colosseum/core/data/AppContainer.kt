@@ -13,18 +13,11 @@ import android.content.Context
 import android.os.Build
 import android.os.StatFs
 import dev.stonedmodder.colosseum.BuildConfig
-import dev.stonedmodder.colosseum.art.BitmapPixels
-import dev.stonedmodder.colosseum.art.DiscArtRepository
-import dev.stonedmodder.colosseum.art.GameArtRepository
-import dev.stonedmodder.colosseum.art.StageArtSource
 import dev.stonedmodder.colosseum.core.CompanionHost
 import dev.stonedmodder.colosseum.core.CompanionHub
 import dev.stonedmodder.colosseum.core.EventLog
 import dev.stonedmodder.colosseum.core.LauncherRepository
 import dev.stonedmodder.colosseum.core.LogLevel
-import dev.stonedmodder.colosseum.core.companion.CompanionStatePath
-import dev.stonedmodder.colosseum.core.companion.CompanionStateRepository
-import dev.stonedmodder.colosseum.core.companion.FileCompanionStateSource
 import dev.stonedmodder.colosseum.display.CompanionKeeper
 import dev.stonedmodder.colosseum.core.disc.ContentResolverDiscSource
 import dev.stonedmodder.colosseum.core.disc.DiscReader
@@ -37,11 +30,6 @@ import dev.stonedmodder.colosseum.core.launch.NativePortLauncher
 import dev.stonedmodder.colosseum.core.saves.SaveStore
 import dev.stonedmodder.colosseum.core.textures.TextureInstaller
 import dev.stonedmodder.colosseum.core.textures.UrlConnectionRangeSource
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.map
 import java.io.File
 
 /** Everything the app needs to run, created once for the process. */
@@ -55,34 +43,6 @@ class AppContainer private constructor(private val context: Context) : Companion
 
     override val log: EventLog get() = eventLog
     override val hub = CompanionHub()
-
-    /**
-     * The file the port writes its live state to.
-     *
-     * `COLO_COMPANION` wins because that is the port's own contract; the private-storage fallback
-     * is where the two processes meet when nothing exported it.
-     */
-    val companionStateFile: File = CompanionStatePath.resolve(
-        env = { name -> System.getenv(name) },
-        // The port writes beside the disc it booted when nothing names a path, and the disc it boots
-        // is `disc.iso` in this directory — so that, not `companion/state.json`, is where the two
-        // processes actually meet. Measured: the app cannot export COLO_COMPANION into SDL's process,
-        // so relying on the variable alone left the panel on "Waiting for the game" forever.
-        fallback = CompanionStatePath.portDefaultFor(filesDir, "disc.iso")
-    )
-
-    /** One poller for the whole process; the panel and the main window share this flow. */
-    override val companion = CompanionStateRepository(
-        source = FileCompanionStateSource(file = { companionStateFile })
-    )
-
-    /**
-     * The disc's art, kept on the container so the fallback second-screen activity can draw the
-     * party's sprites while the main window is stopped behind the game.
-     */
-    override val art = MutableStateFlow<dev.stonedmodder.colosseum.art.GameArt?>(null)
-
-    private val companionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val saveStore = SaveStore(
         savesDir = File(filesDir, "saves"),
@@ -104,26 +64,6 @@ class AppContainer private constructor(private val context: Context) : Companion
     val discStager = DiscStager(
         discsDir = File(filesDir, "discs"),
         input = ContentResolverDiscSource(contentResolver)
-    )
-
-    /**
-     * The disc's own art: banner, sampled palette and a handful of sprites, cached in `filesDir/art`.
-     *
-     * The cache is keyed by disc URI, so a different disc simply misses; extraction is a separate
-     * suspend call ([DiscArtRepository.refresh]) because it spins a WebView and must not run during
-     * composition or while a game is in front.
-     */
-    val gameArtCache = GameArtRepository(
-        dir = File(filesDir, "art"),
-        discUri = { repository.state.value.disc?.uri },
-        log = { eventLog.log(LogLevel.INFO, it) }
-    )
-
-    val gameArt = DiscArtRepository(
-        source = StageArtSource(context, contentResolver) { eventLog.log(LogLevel.INFO, it) },
-        pixels = BitmapPixels(),
-        cache = gameArtCache,
-        log = { eventLog.log(LogLevel.INFO, it) }
     )
 
     /**
@@ -197,14 +137,7 @@ class AppContainer private constructor(private val context: Context) : Companion
      */
     val companionKeeper = CompanionKeeper(context, this)
 
-    /** Starts the one-a-second poll; it idles whenever the launcher is not in a game. */
-    init {
-        companion.start(
-            scope = companionScope,
-            running = repository.state.map { it.gameRunning }
-        )
-        companionKeeper.start()
-    }
+    init { companionKeeper.start() }
 
     /** Free space on the volume the app lives on, for the storage row. */
     fun freeBytes(): Long = runCatching { StatFs(filesDir.absolutePath).availableBytes }.getOrDefault(0)

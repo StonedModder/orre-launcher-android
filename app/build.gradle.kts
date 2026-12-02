@@ -7,6 +7,7 @@ plugins {
 android {
     namespace = "dev.stonedmodder.colosseum"
     compileSdk = 34
+    ndkVersion = "29.0.14206865"
 
     defaultConfig {
         // The game core is 32-bit by necessity: the decomp's structures are ILP32 (its own host
@@ -15,6 +16,7 @@ android {
         // "libsms_port.so was not loaded" while the instrumented test — an armv7 process — ran it
         // happily. Declaring the app 32-bit is what makes the two agree.
         ndk { abiFilters += listOf("armeabi-v7a") }
+        externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_static" } }
 
         applicationId = "dev.stonedmodder.colosseum"
         minSdk = 30
@@ -23,6 +25,13 @@ android {
         versionName = "0.0.1"
         resourceConfigurations += listOf("en")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.31.6"
+        }
     }
 
     buildFeatures {
@@ -70,6 +79,7 @@ android {
     }
 
     packaging {
+        jniLibs.keepDebugSymbols += "**/libsms_port.so"
         resources {
             excludes += setOf(
                 "META-INF/AL2.0",

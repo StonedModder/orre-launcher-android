@@ -4,7 +4,6 @@ import android.app.ActivityOptions
 import android.app.Presentation
 import android.content.ActivityNotFoundException
 import android.content.Context
-import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.drawable.ColorDrawable
 import android.hardware.display.DisplayManager
@@ -17,25 +16,12 @@ import android.view.KeyEvent
 import android.view.PixelCopy
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.lifecycle.setViewTreeLifecycleOwner
-import androidx.lifecycle.setViewTreeViewModelStoreOwner
-import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import dev.stonedmodder.colosseum.core.CompanionHost
 import dev.stonedmodder.colosseum.core.SecondScreenInfo
 import dev.stonedmodder.colosseum.core.SecondScreenMode
-import dev.stonedmodder.colosseum.core.ThemeMode
-import dev.stonedmodder.colosseum.ui.companion.LocalCompanionMode
-import dev.stonedmodder.colosseum.ui.theme.ColosseumTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -79,7 +65,6 @@ import java.io.File
 class SecondScreenController(
     private val activity: ComponentActivity,
     private val host: CompanionHost,
-    private val content: @Composable (CompanionHost) -> Unit,
     private val modeProvider: () -> SecondScreenMode
 ) {
 
@@ -104,11 +89,8 @@ class SecondScreenController(
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
     private var presentation: Presentation? = null
-    /**
-     * Snapshot state, not a plain field: the panel's composition reads it through
-     * [LocalCompanionMode], so a live mode switch must invalidate that composition.
-     */
-    private val modeOverride = mutableStateOf<SecondScreenMode?>(null)
+    /** A live override, observed by the native view without a window recreation. */
+    private val modeOverride = MutableStateFlow<SecondScreenMode?>(null)
     private var started = false
 
     /**
@@ -462,8 +444,7 @@ class SecondScreenController(
     private fun showPresentation(target: DisplaySpec): Boolean {
         dismissPresentation()
         val display = displayManager?.getDisplay(target.id) ?: return false
-        val backgroundColor = windowBackgroundColor()
-        val view = buildContentView()
+        val backgroundColor = 0xFF081117.toInt()
         val dialog = CompanionPresentation(activity, display, backgroundColor).apply {
             setCanceledOnTouchOutside(false)
             window?.let { window ->
@@ -490,7 +471,7 @@ class SecondScreenController(
                         " takesFocus=" + CompanionWindowPolicy.takesGamepadFocus(window.attributes.flags)
                 )
             }
-            setContentView(view)
+            setContentView(NativeCompanionView(context, host, modeOverride))
         }
         return try {
             dialog.show()
@@ -560,36 +541,6 @@ class SecondScreenController(
         }
     }
 
-    /**
-     * The panel's Compose host.
-     *
-     * The activity's context is used rather than the dialog's, so `LocalContext` inside the panel is
-     * the real activity: the theme wrapper in [ColosseumTheme] casts it to `Activity`, and panel
-     * content that resolves resources behaves exactly as it does in the main window. The three view
-     * tree owners are installed by hand because a `Presentation` window has no `ComponentActivity`
-     * behind it to supply them.
-     */
-    private fun buildContentView(): ComposeView = ComposeView(activity).apply {
-        setViewTreeLifecycleOwner(activity)
-        setViewTreeSavedStateRegistryOwner(activity)
-        setViewTreeViewModelStoreOwner(activity)
-        setViewCompositionStrategy(
-            ViewCompositionStrategy.DisposeOnDetachedFromWindowOrReleasedFromPool
-        )
-        setContent {
-            // Read once per composition, not per frame: the theme only changes when the player
-            // changes it, and the panel must not swap colours mid-tap.
-            val state by host.repository.state.collectAsState()
-            ColosseumTheme(mode = state.settings.theme) {
-                // The live mode is published so the panel content can follow a setMode() switch
-                // without the activity (or the display) being recreated.
-                CompositionLocalProvider(LocalCompanionMode provides effectiveMode()) {
-                    content(host)
-                }
-            }
-        }
-    }
-
     // Display queries ---------------------------------------------------------
 
     private fun publish(specs: List<DisplaySpec>, activeId: Int? = null) {
@@ -640,21 +591,6 @@ class SecondScreenController(
         specs.sortedBy { it.id }.joinToString("|") {
             "${it.id}:${it.widthPx}x${it.heightPx}@${it.densityDpi}:${it.stateOn}:${it.kind}"
         }
-
-    /**
-     * Window background, set before the first frame so the panel never flashes white on a dark
-     * launcher. Mirrors `Theme.kt`'s background values; reading them from Compose would be a frame
-     * too late, which is exactly the frame that flashes.
-     */
-    private fun windowBackgroundColor(): Int {
-        val night = when (host.repository.state.value.settings.theme) {
-            ThemeMode.LIGHT -> false
-            ThemeMode.DARK -> true
-            ThemeMode.SYSTEM -> (activity.resources.configuration.uiMode and
-                Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-        }
-        return if (night) 0xFF0E1016.toInt() else 0xFFF7F8FC.toInt()
-    }
 
     /**
      * The dialog itself. `onStop` drops the controller's reference so a panel the system tore down

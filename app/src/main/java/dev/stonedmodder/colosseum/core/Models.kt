@@ -158,13 +158,13 @@ enum class SecondScreenMode {
     /** Do not show anything on a second display. */
     OFF,
 
-    /** Tabs: status, saves, log. The default on a dual-screen handheld. */
+    /** Party, bag and map during play; setup actions in the launcher. */
     COMPANION,
 
-    /** Only the play panel: disc art, state, big Play button. */
+    /** Disc art and Play in the launcher; party during play. */
     STATUS,
 
-    /** Only the save panel, for one-tap backups while playing. */
+    /** Companion save management; disabled while the game has the card open. */
     SAVES
 }
 

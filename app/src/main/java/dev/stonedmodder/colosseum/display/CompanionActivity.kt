@@ -14,29 +14,13 @@ import android.view.KeyEvent
 import android.view.PixelCopy
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
-import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextAlign
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import dev.stonedmodder.colosseum.core.CompanionHost
 import dev.stonedmodder.colosseum.core.SecondScreenMode
-import dev.stonedmodder.colosseum.ui.companion.CompanionRoot
-import dev.stonedmodder.colosseum.ui.theme.ColosseumTheme
-import dev.stonedmodder.colosseum.ui.theme.Dimens
 import java.io.File
 import java.lang.ref.WeakReference
 
@@ -162,22 +146,13 @@ class CompanionActivity : ComponentActivity() {
         val host = provider?.invoke()
         if (host == null) {
             Log.w(TAG, "CompanionActivity started without a host provider")
-            setContent { ColosseumTheme { MissingHostNotice() } }
+            finish()
             return
         }
-        setContent {
-            val state by host.repository.state.collectAsState()
-            val mode = state.settings.secondScreenMode
-            // The panel follows settings live: a switch to OFF takes it down, and a switch to
-            // STATUS/SAVES re-faces it, without the controller relaunching anything. OFF passed to
-            // CompanionRoot would be read as "use the settings value", so finish instead.
-            LaunchedEffect(mode) {
-                if (mode == SecondScreenMode.OFF) finish()
-            }
-            ColosseumTheme(mode = state.settings.theme) {
-                // CompanionRoot reads the same flows again; one extra StateFlow collector is far
-                // cheaper than threading a second snapshot through the public API.
-                CompanionRoot(host = host, mode = mode)
+        setContentView(NativeCompanionView(this, host))
+        lifecycleScope.launch {
+            host.repository.state.collect { state ->
+                if (state.settings.secondScreenMode == SecondScreenMode.OFF) finish()
             }
         }
     }
@@ -482,30 +457,5 @@ class CompanionActivity : ComponentActivity() {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
                 claim.claim(android.os.SystemClock.elapsedRealtime())
             }
-    }
-}
-
-@Composable
-private fun MissingHostNotice() {
-    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(Dimens.companionPadding),
-            verticalArrangement = Arrangement.spacedBy(Dimens.sectionGap, Alignment.CenterVertically)
-        ) {
-            Text(
-                text = "Companion unavailable",
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onBackground
-            )
-            Text(
-                text = "The launcher did not hand this screen a data source. Open Orre Launcher " +
-                    "from the main screen and it will try again.",
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Start
-            )
-        }
     }
 }

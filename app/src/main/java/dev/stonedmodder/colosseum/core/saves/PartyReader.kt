@@ -7,7 +7,7 @@
  * the running game describe a Pokémon the same way, so the editor and the companion panel cannot
  * disagree about a number.
  *
- * The shape is the companion's `PartyMember` (core/companion/CompanionState.kt) plus the slot the
+ * The shape matches the native companion's party row (`app/src/main/cpp/companion.hpp`) plus the slot the
  * Pokémon sits in, because this is read from a file rather than from the port's live state: the same
  * six fields, the same "0 means the file did not say" rule, so a row drawn from the card and a row
  * drawn from the running game look alike.

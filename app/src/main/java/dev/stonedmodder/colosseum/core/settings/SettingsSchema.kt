@@ -348,6 +348,8 @@ object SettingsSchema {
         }
         if (settings.quickMoves) env["COLO_QUICK_MOVES"] = "1"
         if (settings.quickStatus) env["COLO_FAST_STATUS"] = "1"
+        if (!settings.saveAnywhere) env["COLO_SAVE_ANYWHERE"] = "0"
+        if (settings.companionFps) env["COLO_COMPANION_FPS"] = "1"
         env["SMS_BUTTON_PROMPTS"] = settings.buttonPrompts.wire
         env["SMS_BUTTON_PROMPT_PAD"] = settings.promptPad.wire
         if (settings.hdText != HdText.ON) {
@@ -510,6 +512,8 @@ object SettingsSchema {
         put("battleSpeed", settings.battleSpeed)
         put("quickMoves", settings.quickMoves)
         put("quickStatus", settings.quickStatus)
+        put("saveAnywhere", settings.saveAnywhere)
+        put("companionFps", settings.companionFps)
         put("buttonPrompts", settings.buttonPrompts.wire)
         put("promptPad", settings.promptPad.wire)
         put("shinyShadow", settings.shinyShadow)
@@ -669,6 +673,8 @@ object SettingsSchema {
             battleSpeed = node.decimal("battleSpeed", defaults.battleSpeed),
             quickMoves = node.bool("quickMoves", defaults.quickMoves),
             quickStatus = node.bool("quickStatus", defaults.quickStatus),
+            saveAnywhere = node.bool("saveAnywhere", defaults.saveAnywhere),
+            companionFps = node.bool("companionFps", defaults.companionFps),
             buttonPrompts = ButtonPromptStyle.fromWire(
                 node.text("buttonPrompts", defaults.buttonPrompts.wire)
             ),

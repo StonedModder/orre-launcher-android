@@ -317,6 +317,8 @@ data class GameSettings(
     val battleSpeed: Double = 1.5,
     val quickMoves: Boolean = true,
     val quickStatus: Boolean = true,
+    val saveAnywhere: Boolean = true,
+    val companionFps: Boolean = false,
     val buttonPrompts: ButtonPromptStyle = ButtonPromptStyle.AUTO,
     val promptPad: PromptPadStyle = PromptPadStyle.MATCH,
     val shinyShadow: Boolean = true,

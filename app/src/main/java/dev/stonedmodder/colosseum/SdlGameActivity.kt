@@ -12,6 +12,8 @@
 package dev.stonedmodder.colosseum
 
 import android.os.Bundle
+import android.view.KeyEvent
+import dev.stonedmodder.colosseum.display.CompanionMenuInput
 import org.libsdl.app.SDLActivity
 
 open class SdlGameActivity : SDLActivity() {
@@ -55,7 +57,14 @@ open class SdlGameActivity : SDLActivity() {
     }
 
     override fun onResume() { super.onResume(); note("onResume") }
-    override fun onPause() { note("onPause"); super.onPause() }
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        CompanionMenuInput.dispatch(event) || super.dispatchKeyEvent(event)
+
+    override fun onPause() {
+        note("onPause")
+        CompanionMenuInput.leaveGameWindow()
+        super.onPause()
+    }
     override fun onStop() { note("onStop"); super.onStop() }
     override fun onDestroy() { note("onDestroy finishing=$isFinishing"); super.onDestroy() }
 

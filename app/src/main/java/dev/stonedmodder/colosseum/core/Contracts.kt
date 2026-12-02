@@ -132,20 +132,6 @@ interface CompanionHost {
     val hub: CompanionHub
     val log: EventLog
 
-    /**
-     * The port's live state, shared by the main window and the second-screen activity so both read
-     * the same snapshot instead of polling the file twice.
-     */
-    val companion: dev.stonedmodder.colosseum.core.companion.CompanionStateRepository
-
-    /**
-     * The disc's extracted art.
-     *
-     * It lives on the host rather than in the main activity because the panel is handed over to
-     * [dev.stonedmodder.colosseum.display.CompanionActivity] when the game starts — exactly when the
-     * party sprites are needed — and that activity has no art of its own to pass.
-     */
-    val art: kotlinx.coroutines.flow.StateFlow<dev.stonedmodder.colosseum.art.GameArt?>
 }
 
 /**
