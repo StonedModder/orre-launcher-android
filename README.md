@@ -3,7 +3,7 @@
   <a href="https://unleashedapi.com/?utm_source=github&utm_medium=readme&utm_campaign=stonedmodder&utm_content=orre-launcher-android">
     <img src="https://raw.githubusercontent.com/StonedModder/unleashedapi/main/assets/banner-slim.png" alt="Made with UnleashedAPI — uncensored openAI compatible API. Free to start." width="100%">
   </a><br>
-  <a href="https://unleashedapi.com/?utm_source=github&utm_medium=readme&utm_campaign=stonedmodder&utm_content=orre-launcher-android"><strong>UnleashedAPI</strong></a> — uncensored [OI]-compatible models. Free to start, no prompt logging.<br>
+  <a href="https://unleashedapi.com/?utm_source=github&utm_medium=readme&utm_campaign=stonedmodder&utm_content=orre-launcher-android"><strong>Made with UnleashedAPI</strong></a> — uncensored openAI compatible models. Free to start, no prompt logging.<br>
   <sub>Orre Launcher for Android was made with <a href="https://unleashedapi.com/?utm_source=github&utm_medium=readme&utm_campaign=stonedmodder&utm_content=orre-launcher-android">UnleashedAPI</a>.</sub>
 </p>
 
