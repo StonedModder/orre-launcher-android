@@ -1,0 +1,39 @@
+From 0f44b344402b2cc41502a0757d1662dca25b7187 Mon Sep 17 00:00:00 2001
+From: ItsDeidara <itsdeidara@users.noreply.github.com>
+Date: Mon, 9 Nov 2026 11:54:20 -0500
+Subject: [PATCH] link: point the link at a GLES3 renderer, and drop glslang on
+ Android
+
+glslang's static initialiser faults during dlopen on armv7 (a libc++ hash table read through a
+garbage pointer; the fault address differs run to run). The renderer also has a GLES3 backend
+that compiles GLSL in the driver and needs no glslang at all: built for armeabi-v7a it has 0
+undefined glslang symbols against the Vulkan build's 23.
+
+COLO_SMS_GX_LIB selects the archive, and selecting it turns the glslang libraries off. The core
+drops from 50 MB to 27 MB and needs no GOT-filled glslang constructors.
+---
+ tools/link.py | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/tools/link.py b/tools/link.py
+index e79476c..4110fb6 100644
+--- a/tools/link.py
++++ b/tools/link.py
+@@ -383,8 +383,12 @@ def vulkan_built():
+     if m: return m.group(1).upper() in ('ON', 'TRUE', '1', 'YES')
+     return os.path.exists(GLSLANG_LIBS[0])
+ GLSLANG_LIBS = [B + '/sms_gx/_vkdeps/glslang-build/SPIRV/libSPIRV.a', B + '/sms_gx/_vkdeps/glslang-build/glslang/libglslang.a', B + '/sms_gx/_vkdeps/glslang-build/glslang/libglslang-default-resource-limits.a']
+-VULKAN = vulkan_built()
+-GX_LIBS = [B + '/sms_gx/libsms_gx.a'] + (GLSLANG_LIBS if VULKAN else [])
++# The renderer can be built with Vulkan (glslang, SPIR-V) or GLES3 (GLSL compiled by the driver, no
++# glslang at all). On Android the GLES3 build is the one that matters: glslang's static initialiser
++# faults during dlopen on armv7, and GLES3 needs none of it. COLO_SMS_GX_LIB points the link at
++# whichever archive was built.
++VULKAN = vulkan_built() and not os.environ.get('COLO_SMS_GX_LIB')
++GX_LIBS = [os.environ.get('COLO_SMS_GX_LIB') or (B + '/sms_gx/libsms_gx.a')] + (GLSLANG_LIBS if VULKAN else [])
+ if not VULKAN: print('sms_gx was built without its Vulkan backend (its downloads failed): the game draws with OpenGL')
+ if MAC:
+     sys.path.insert(0, P + '/tools')
+-- 
+2.55.0
+

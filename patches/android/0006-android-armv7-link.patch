@@ -1,0 +1,227 @@
+From eb880eb2241446855fa5993d37a3d1da5815dff1 Mon Sep 17 00:00:00 2001
+From: ItsDeidara <itsdeidara@users.noreply.github.com>
+Date: Mon, 9 Nov 2026 10:32:38 -0500
+Subject: [PATCH] tools: an Android link path for 32-bit ARM
+
+link.py gains an ANDROID branch: NDK clang/llvm tools, PIC host objects, the SDL2 include
+layout the port expects, and a -shared link producing libsms_port.so instead of a
+fixed-address executable (Android refuses app-mapped executable memory).
+
+Also: skip fix32s.py (x86-64 relocations) and host/crash.c (x86 register state) on Android, and
+spell dolphin's u32 as unsigned int there so it agrees with host/colo.h on ILP32.
+
+Verified as far as it goes: 1632 game objects, libsms_gx.a (351 targets), libcolo_gba/libmgba
+all build; the link stops in host/gsthread.c because bionic has no ucontext and the coroutine
+switch is only written for aarch64, not armv7.
+---
+ ext/port_headers/port_include/dolphin/types.h |  8 +++-
+ tools/cc_unit.py                              | 15 ++++---
+ tools/cflags.py                               | 16 +++++--
+ tools/link.py                                 | 43 ++++++++++++++++---
+ 4 files changed, 63 insertions(+), 19 deletions(-)
+
+diff --git a/ext/port_headers/port_include/dolphin/types.h b/ext/port_headers/port_include/dolphin/types.h
+index d8d6636..d116a34 100644
+--- a/ext/port_headers/port_include/dolphin/types.h
++++ b/ext/port_headers/port_include/dolphin/types.h
+@@ -2,7 +2,11 @@
+  * wins whichever copy is reached first; port_compat.h includes this one).
+  * MWCC's u32/s32 are (unsigned) long; on LP64 hosts that is 64 bits, so the
+  * port spells them int on all 64-bit hosts (including Windows LLP64), so its platform signatures agree. On ILP32 hosts long is 32 bits and the original
+- * spelling (and C++ mangling) is kept. */
++ * spelling (and C++ mangling) is kept.
++ * Android is the exception: armv7 is ILP32 but host/colo.h already defines u32 as uint32_t
++ * (unsigned int), and clang treats "unsigned long" and "unsigned int" as different types even at the
++ * same width, so keeping the retail spelling there is a redefinition error. Android has no retail
++ * ABI to match, so it takes the unsigned-int spelling. */
+ #ifndef _DOLPHIN_TYPES_H_
+ #define _DOLPHIN_TYPES_H_
+ 
+@@ -10,7 +14,7 @@ typedef signed char s8;
+ typedef unsigned char u8;
+ typedef signed short int s16;
+ typedef unsigned short int u16;
+-#if defined(__LP64__) || defined(_LP64) || defined(_WIN64)
++#if defined(__LP64__) || defined(_LP64) || defined(_WIN64) || defined(__ANDROID__)
+ typedef signed int s32;
+ typedef unsigned int u32;
+ #else
+diff --git a/tools/cc_unit.py b/tools/cc_unit.py
+index 34b85b5..dc8b4b0 100644
+--- a/tools/cc_unit.py
++++ b/tools/cc_unit.py
+@@ -9,7 +9,7 @@ rewritten for COFF (tools/coffasm.py) and assembled as a Windows object. For nat
+ silicon (COLO_ARCH=arm64) the IR is arm64's (befix.py --arm64): ELF, with Apple's convention."""
+ import os, re, runpy, subprocess, sys
+ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+-from cflags import P, M, CLANG, CLANG_INC, GAME_CFLAGS, WINDOWS, ARM64, ANDROID
++from cflags import P, M, CLANG, CLANG_INC, GAME_CFLAGS, WINDOWS, ARM64, ANDROID, ANDROID_TRIPLE
+ import unit_cache
+ 
+ 
+@@ -20,12 +20,11 @@ if ARM64:
+     LOWER = ['--target=arm64-apple-macos11.0-elf', '-fno-pic', '-O2', '-ffp-contract=off', '-Wno-everything', '-S']
+     ASSEMBLE = ['--target=arm64-apple-macos11.0-elf', '-c']
+ if ANDROID:
+-    # Same object format as the Apple arm64 target (ELF, little-endian) but bionic's triple, so the
+-    # symbols carry Android's names and the objects can link against the NDK's libraries. -fno-pic
+-    # matches the desktop image: the port lays its own image out and relocates it itself.
+-    LOWER = ['--target=aarch64-linux-android' + os.environ.get('COLO_ANDROID_API', '26'),
++    # Android's ABI is chosen in cflags.py (32-bit ARM by default, because the game's structures are
++    # ILP32). Same object format as the Apple arm64 target when it is arm64, and ARM ELF when it is not.
++    LOWER = ['--target=' + ANDROID_TRIPLE + os.environ.get('COLO_ANDROID_API', '26'),
+              '-fno-pic', '-O2', '-ffp-contract=off', '-Wno-everything', '-S']
+-    ASSEMBLE = ['--target=aarch64-linux-android' + os.environ.get('COLO_ANDROID_API', '26'), '-c']
++    ASSEMBLE = ['--target=' + ANDROID_TRIPLE + os.environ.get('COLO_ANDROID_API', '26'), '-c']
+ 
+ 
+ def run(cmd, **kw):
+@@ -57,7 +56,9 @@ if mode == 'obj':
+         run(CLANG + ASSEMBLE + [b + '.coff.s', '-o', out])
+     else:
+         run(CLANG + ASSEMBLE + [b + '.s', '-o', out])
+-        if not ARM64: script('fix32s.py', [out])
++        # fix32s retypes x86-64 relocation entries (R_X86_64_32S -> R_X86_64_32); there is nothing
++        # for it to do on an ARM object, and on 32-bit ARM the fields it would rewrite are already 32-bit.
++        if not ARM64 and not ANDROID: script('fix32s.py', [out])
+     if key:
+         unit_cache.store(key, [('.o', out)])
+         unit_cache.count(False)
+diff --git a/tools/cflags.py b/tools/cflags.py
+index 7220ed3..0c45651 100644
+--- a/tools/cflags.py
++++ b/tools/cflags.py
+@@ -22,7 +22,13 @@ WINDOWS = TARGET == 'windows'
+ # object format is plain ELF for aarch64 and the C library comes from the NDK's sysroot, so the
+ # compiler settings differ even though the game's own IR path is the same (befix.py --arm64).
+ ANDROID = TARGET == 'android'
+-ARM64 = ANDROID or (sys.platform == 'darwin' and os.environ.get('COLO_ARCH') == 'arm64')
++# Android's ABI is a decision, not a detail. The game assumes 32-bit pointers (every structure with a
++# pointer in it is laid out for ILP32), so armv7 is the faithful target: arm64 makes those structures
++# larger and the decomp's own size assertions refuse to compile. COLO_ANDROID_ABI=arm64 is kept for
++# the parts that can be 64-bit, but the game units want the 32-bit ABI.
++ANDROID_ABI = os.environ.get('COLO_ANDROID_ABI', 'armv7')
++ARM64 = (ANDROID and ANDROID_ABI == 'arm64') or (sys.platform == 'darwin' and os.environ.get('COLO_ARCH') == 'arm64')
++ANDROID_TRIPLE = 'aarch64-linux-android' if ANDROID_ABI == 'arm64' else 'armv7a-linux-androideabi'
+ 
+ 
+ def compiler_problem(code):
+@@ -76,9 +82,11 @@ if ANDROID:
+     if not _sysroot:
+         raise SystemExit('COLO_TARGET=android needs COLO_ANDROID_SYSROOT '
+                          '(the NDK\'s toolchains/llvm/prebuilt/<host>/sysroot)')
+-    GAME_CFLAGS = [f for f in GAME_CFLAGS if f not in ('-nostdinc',) and not f.startswith('--target=x86_64-linux-gnux32')]
+-    GAME_CFLAGS += ['--target=aarch64-linux-android' + _api, '--sysroot=' + _sysroot,
+-                    '-D__ANDROID__=1', '-DCOLO_ANDROID=1']
++    # The IR stage keeps the x32 triple: befix rewrites that IR and the lowering stage emits the
++    # target's assembly (see cc_unit.py), exactly as the Apple arm64 path does. Only the sysroot and
++    # the platform defines change here, so 32-bit pointer layout is preserved into the IR.
++    GAME_CFLAGS = [f for f in GAME_CFLAGS if f not in ('-nostdinc',)]
++    GAME_CFLAGS += ['--sysroot=' + _sysroot, '-D__ANDROID__=1', '-DCOLO_ANDROID=1']
+ 
+ 
+ # the target, the headers and the version the game needs, on a file that uses all three
+diff --git a/tools/link.py b/tools/link.py
+index baac737..70b8324 100644
+--- a/tools/link.py
++++ b/tools/link.py
+@@ -24,9 +24,14 @@ from concurrent.futures import ThreadPoolExecutor
+ 
+ P = (os.environ.get('COLO_PORT') or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))).replace(os.sep, '/')
+ B = P + '/build'
+-WIN = (os.environ.get('COLO_TARGET') or ('windows' if sys.platform in ('win32', 'cygwin', 'msys') else 'linux')) == 'windows'
++TARGET = os.environ.get('COLO_TARGET') or ('windows' if sys.platform in ('win32', 'cygwin', 'msys') else 'linux')
++WIN = TARGET == 'windows'
+ MAC = not WIN and sys.platform == 'darwin'
+-EXE = B + ('/colosseum.exe' if WIN else '/colosseum')
++# Android is its own target: bionic, NDK clang, and a shared library instead of a fixed-address
++# executable. The game's objects are 32-bit ARM by default (see tools/cflags.py) because the game's
++# structures are laid out for 32-bit pointers.
++ANDROID = TARGET == 'android'
++EXE = B + ('/colosseum.exe' if WIN else '/libsms_port.so' if ANDROID else '/colosseum')
+ # macOS: the LLVM tools for the game's ELF objects (Homebrew's llvm and lld), Apple's clang for the host
+ def _tool(env, name):
+     e = os.environ.get(env)
+@@ -45,6 +50,20 @@ if MAC:
+     import shlex
+     # the image's own objects
+     CLANG_ELF = shlex.split(os.environ.get('COLO_CLANG', 'clang')) + ['--target=arm64-apple-macos11.0-elf' if ARM64 else '--target=x86_64-linux-gnu']
++elif ANDROID:
++    # The NDK's own tools; COLO_ANDROID_TC is the toolchains/llvm/prebuilt/<host> directory.
++    TC = (os.environ.get('COLO_ANDROID_TC') or '').rstrip('/')
++    if not TC:
++        raise SystemExit('COLO_TARGET=android needs COLO_ANDROID_TC '
++                         '(the NDK toolchains/llvm/prebuilt/<host> directory)')
++    API = os.environ.get('COLO_ANDROID_API', '26')
++    ABI = os.environ.get('COLO_ANDROID_ABI', 'armv7')
++    TRIPLE = ('aarch64-linux-android' if ABI == 'arm64' else 'armv7a-linux-androideabi') + API
++    TARGETFLAGS = ['--target=' + TRIPLE, '--sysroot=' + TC + '/sysroot']
++    OBJCOPY, NM, LLD = TC + '/bin/llvm-objcopy', TC + '/bin/llvm-nm', TC + '/bin/ld.lld'
++    HOSTCC = [TC + '/bin/clang'] + TARGETFLAGS
++    HOSTCXX = [TC + '/bin/clang++'] + TARGETFLAGS
++    CLANG_ELF = [TC + '/bin/clang'] + TARGETFLAGS
+ else:
+     OBJCOPY, NM = 'objcopy', 'nm'
+     HOSTCC, HOSTCXX = ['gcc'], ['g++']
+@@ -75,6 +94,10 @@ def cache_report():
+ 
+ # ---- host objects
+ HOST_C = sorted(glob.glob(P + '/host/*.c'))
++if ANDROID:
++    # host/crash.c reads x86 register state (REG_RAX, ...) out of a signal's ucontext and has never
++    # compiled for ARM; the port's crash report is a desktop tool, so Android links without it.
++    HOST_C = [f for f in HOST_C if not f.endswith('/crash.c')]
+ HOST_CXX = sorted(glob.glob(P + '/host/*.cpp'))
+ SMSGX = P + '/ext/sms_gx'
+ SDK_INC = P + '/ext/dolphin_sdk/include'
+@@ -85,7 +108,8 @@ INC = ['-I' + P + '/host', '-I' + SMSGX + '/include', '-I' + SMSGX + '/src', '-I
+        '-Wa,-I' + P + '/ext/inter']   # .incbin of the font host/hdfont.c builds in
+ # Windows: localtime_r and friends, 64-bit file offsets
+ HOST_FLAGS = ['-D_POSIX_THREAD_SAFE_FUNCTIONS=200112L', '-D_FILE_OFFSET_BITS=64'] if WIN else \
+-    ['-F' + os.path.dirname(SDL_FW), '-Wno-deprecated-declarations'] + (['-ffp-contract=off'] if ARM64 else []) if MAC else ['-fno-pie']
++    ['-F' + os.path.dirname(SDL_FW), '-Wno-deprecated-declarations'] + (['-ffp-contract=off'] if ARM64 else []) if MAC else \
++    ['-fPIC', '-D_POSIX_THREAD_SAFE_FUNCTIONS=200112L', '-D_FILE_OFFSET_BITS=64'] if ANDROID else ['-fno-pie']
+ HEADERS = [P + '/host/colo.h', P + '/host/win32.h', P + '/host/macos.h']
+ def cc(src):
+     o = B + '/host/' + os.path.basename(src) + '.o'
+@@ -112,7 +136,7 @@ def thp_obj(src):
+     keep = [n for n in ('THPInit', 'THPVideoDecode', 'THPAudioDecode')]
+     # macOS: renamed by the preprocessor, and everything else made private by ld -r
+     ren = ['-D%s=sms_%s' % (n, n) for n in keep] if MAC else []
+-    sh(HOSTCC + ['-c', '-O2', '-g', '-w', '-std=gnu99', '-fcommon', '-fno-strict-aliasing', '-fwrapv', '-fno-stack-protector'] + ren + (HOST_FLAGS if WIN or MAC else ['-fno-pie']) +
++    sh(HOSTCC + ['-c', '-O2', '-g', '-w', '-std=gnu99', '-fcommon', '-fno-strict-aliasing', '-fwrapv', '-fno-stack-protector'] + ren + (HOST_FLAGS if WIN or MAC or ANDROID else ['-fno-pie']) +
+        ['-DTARGET_PC', '-DGEKKO', '-DNDEBUG=1', '-DVERSION_GMSE01', '-I' + SMSGX + '/port_include', '-I' + SMSGX + '/include',
+         '-I' + PORT_HEADERS + '/port_include', '-I' + SDK_INC, '-include', PORT_HEADERS + '/port_compat.h',
+         src, '-o', o + ('.full.o' if MAC else '')])
+@@ -120,7 +144,7 @@ def thp_obj(src):
+         defs = set(sh(['nm', '-gUj', o + '.full.o']).split())
+         sh(['ld', '-r', '-arch', ARCH] + [x for n in keep if '_sms_' + n in defs for x in ('-exported_symbol', '_sms_' + n)] + [o + '.full.o', '-o', o])
+         return o
+-    sh(['objcopy'] + ['--redefine-sym=%s=sms_%s' % (n, n) for n in keep] + ['--keep-global-symbol=sms_%s' % n for n in keep]
++    sh([OBJCOPY] + ['--redefine-sym=%s=sms_%s' % (n, n) for n in keep] + ['--keep-global-symbol=sms_%s' % n for n in keep]
+        + ['--keep-global-symbol=' + n for n in ('DCFlushRange', 'DCZeroRange', 'memcpy', 'lrintf')] + [o])
+     return o
+ host_objs += [thp_obj(P + '/ext/sms_thp/THPDec.c'), thp_obj(P + '/ext/sms_thp/THPAudio.c')]
+@@ -357,11 +381,18 @@ if WIN:
+            '-Wl,--allow-multiple-definition', '-Wl,--stack,8388608', WRAP, '-static'] + host_objs + gen_objs + objs + GX_LIBS + \
+           [L + '/syms.ld', '-lSDL2', '-ld3d11', '-ldxgi', '-lopengl32', '-lwinmm', '-lws2_32', '-limm32', '-lversion', '-lsetupapi', '-ldinput8',
+            '-lkernel32', '-luser32', '-lgdi32', '-lshell32', '-lole32', '-loleaut32', '-luuid', '-ladvapi32', '-lshlwapi', '-lm']
++elif ANDROID:
++    # A shared library, not a fixed-address executable: Android will not let an app map and execute
++    # its own image (measured, see the launcher's tools/android-exec-probe), so the game's code has to
++    # live in something linker64 loads. The symbol script still pins the game's data addresses.
++    cmd = HOSTCXX + ['-shared', '-o', out, '-Wl,--allow-multiple-definition',
++           '-Wl,-soname,libsms_port.so', WRAP] + host_objs + gen_objs + objs + GX_LIBS + \
++          [L + '/syms.ld', B + '/sms_gx/_sdl2-build/libSDL2.a', '-llog', '-landroid', '-ldl', '-lm']
+ else:
+     cmd = ['g++', '-no-pie', '-o', out, '-Wl,-Ttext-segment=0x20000000', '-Wl,--no-warn-rwx-segments', '-Wl,--allow-multiple-definition', '-rdynamic', WRAP] + host_objs + gen_objs + objs + \
+           GX_LIBS + [L + '/syms.ld', '-lSDL2', '-lEGL', '-ldl', '-lpthread', '-lm']
+ open(L + '/cmd.rsp', 'w').write(rsp(cmd[1:]))
+-r = subprocess.run(['g++', '@' + L + '/cmd.rsp'], capture_output=True, text=True)
++r = subprocess.run([cmd[0], '@' + L + '/cmd.rsp'], capture_output=True, text=True)
+ errs = r.stderr
+ open(L + '/link.log', 'w').write(errs)
+ print('game objs', len(objs), 'data syms', len(data_syms), 'stubs', len(stub_funcs), 'fntab', len(funcs))
+-- 
+2.55.0
+

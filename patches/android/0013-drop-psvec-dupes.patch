@@ -1,0 +1,60 @@
+From 672db34808dca0cf91d90c33d93934358e8d445f Mon Sep 17 00:00:00 2001
+From: ItsDeidara <itsdeidara@users.noreply.github.com>
+Date: Mon, 9 Nov 2026 11:35:48 -0500
+Subject: [PATCH] host: drop the duplicate PSVEC* routines
+
+host/mtx.c already defines all five, and android_imports.c defined them again, so the link
+carried two bodies and ld.lld had to choose. The redefinition was invisible only because the
+shared link was passing --allow-multiple-definition, which was removed in the previous commit.
+Now the object defines exactly the libc shims and the one stub, and the link proves it: no
+duplicate-symbol error, still ELF32 DYN.
+---
+ host/android_imports.c | 25 +------------------------
+ 1 file changed, 1 insertion(+), 24 deletions(-)
+
+diff --git a/host/android_imports.c b/host/android_imports.c
+index eecfa5d..bffad26 100644
+--- a/host/android_imports.c
++++ b/host/android_imports.c
+@@ -9,11 +9,7 @@
+  *     so sin/cos/fmod go through dlopen("libm.so") + dlsym, which reaches bionic's implementation
+  *     rather than this file's.
+  *
+- *  2. Dolphin SDK math: PSVECAdd/Subtract/Scale/DotProduct/Distance. Declared in
+- *     dolphin/mtx.h and called by host/mtx.c, but the SDK ships them as PowerPC assembly, so the
+- *     port has to provide C equivalents. These are plain vector operations — no approximation.
+- *
+- *  3. fn_800A1E54: a game function whose source is outside the compiled unit set. It is stubbed and
++ *  2. fn_800A1E54: a game function whose source is outside the compiled unit set. It is stubbed and
+  *     LOGS, returning 0, rather than silently pretending to work. Anything that depends on its real
+  *     behaviour is unfinished, and the log says so.
+  */
+@@ -81,25 +77,6 @@ int sprintf(char* out, const char* fmt, ...)
+     return n;
+ }
+ 
+-/* ---- 2. Dolphin SDK vector math (PowerPC assembly in the SDK) -------------------------------- */
+-
+-typedef struct { f32 x, y, z; } PVec;
+-
+-void PSVECAdd(PVec* a, PVec* b, PVec* c) { c->x = a->x + b->x; c->y = a->y + b->y; c->z = a->z + b->z; }
+-void PSVECSubtract(PVec* a, PVec* b, PVec* c) { c->x = a->x - b->x; c->y = a->y - b->y; c->z = a->z - b->z; }
+-void PSVECScale(PVec* src, PVec* dst, f32 scale) { dst->x = src->x * scale; dst->y = src->y * scale; dst->z = src->z * scale; }
+-
+-f32 PSVECDotProduct(PVec* a, PVec* b) { return a->x * b->x + a->y * b->y + a->z * b->z; }
+-
+-f32 PSVECDistance(PVec* a, PVec* b)
+-{
+-    f32 dx = a->x - b->x, dy = a->y - b->y, dz = a->z - b->z;
+-    static float (*sqrtf_real)(float);
+-    if (!sqrtf_real) sqrtf_real = (float (*)(float))libm_sym("sqrtf");
+-    f32 sum = dx * dx + dy * dy + dz * dz;
+-    return sqrtf_real ? sqrtf_real(sum) : sum;
+-}
+-
+ /* ---- 3. a game function outside the compiled set -------------------------------------------- */
+ 
+ void fn_800A1E54(void* a, u32 v)
+-- 
+2.55.0
+

@@ -1,0 +1,39 @@
+# Android can map framework files at the Gekko locked-cache virtual address.
+# GSscratch users already load the base from lbl_8047ABE0. Give them a private
+# aligned 32-block pool instead of writing into the framework mapping.
+diff --git a/src/game/gs_scratch_800EE928.c b/src/game/gs_scratch_800EE928.c
+--- a/src/game/gs_scratch_800EE928.c
++++ b/src/game/gs_scratch_800EE928.c
+@@ -75,8 +75,14 @@ void GSscratchSetInvalid(void)
+ }
+ 
+ u8 GSscratchIsPtr(void *ptr)
+ {
++#ifdef COLO_ANDROID
++    /* The private pool can share an address segment with unrelated memory. */
++    return lbl_8047ABE0 != NULL &&
++           (u32)ptr - (u32)lbl_8047ABE0 < 32u * 0x200u;
++#else
+     return ((u32)ptr & 0xF0000000) == ((u32)lbl_8047ABE0 & 0xF0000000);
++#endif
+ }
+ 
+ void GSscratchWaitForCompletion(void)
+diff --git a/src/game/gs_scratch_exact_800EEDF8.c b/src/game/gs_scratch_exact_800EEDF8.c
+--- a/src/game/gs_scratch_exact_800EEDF8.c
++++ b/src/game/gs_scratch_exact_800EEDF8.c
+@@ -39,8 +39,14 @@ BOOL GSscratchInit(u8 reservedBlocks)
+     lbl_8047ABEC = 0;
+     for (i = 0; i < 32; i++) lbl_804018F0[i * 8] = 0xFF;
+     LCEnable();
+     lbl_8047ABD8 = (u32)reservedBlocks << 9;
++#ifdef COLO_ANDROID
++    /* befix caps global alignment; align within the private backing store. */
++    static u8 scratchStorage[32 * 0x200 + 0x1FF];
++    lbl_8047ABE0 = (u8*)(((u32)scratchStorage + 0x1FFu) & ~0x1FFu);
++#else
+     lbl_8047ABE0 = (u8*)0xE0000000u;
++#endif
+     if (reservedBlocks) {
+         for (n = reservedBlocks; n; n--) { lbl_8047ABEC |= bit; bit >>= 1; }
+         lbl_804018F0[0] = 0;

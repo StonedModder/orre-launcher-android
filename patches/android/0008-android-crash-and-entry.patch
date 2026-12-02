@@ -1,0 +1,159 @@
+From ac42aafb3adab8bdff177cc7547e784a40762c0f Mon Sep 17 00:00:00 2001
+From: ItsDeidara <itsdeidara@users.noreply.github.com>
+Date: Mon, 9 Nov 2026 11:05:36 -0500
+Subject: [PATCH] host: the crash hooks and panic wrapper Android needs
+
+Excluding crash.c left colo_ring_add*, colo_crash_* and __wrap_fn_800060F0 undefined; this
+file keeps those contracts (logcat + retained ring) without the x86 register dump. Also: main
+is SDL_main after <SDL.h> renames it, so the link now passes --defsym=main=SDL_main, and the
+THP rename is globalized by original name (llvm-objcopy applies it before --redefine-sym).
+
+Down to one class of undefined symbol: the libc import aliases (sin, sprintf, memmove), which
+syms_main.json lists as game functions, so the script never defines them and bionic's versioned
+sin@@LIBC cannot fill the gap.
+---
+ host/android_crash.c | 97 ++++++++++++++++++++++++++++++++++++++++++++
+ tools/link.py        |  8 ++--
+ 2 files changed, 101 insertions(+), 4 deletions(-)
+ create mode 100644 host/android_crash.c
+
+diff --git a/host/android_crash.c b/host/android_crash.c
+new file mode 100644
+index 0000000..fba54d0
+--- /dev/null
++++ b/host/android_crash.c
+@@ -0,0 +1,97 @@
++/* The crash-report hooks Android needs, without the x86 register dump.
++ *
++ * host/crash.c reads REG_RAX and friends out of a signal's ucontext and has never compiled for
++ * ARM, but it also defines the ring buffer and the crash entry points that host/main.c, sdk.c and
++ * thp.c call unconditionally. Dropping the file therefore leaves those callers with undefined
++ * symbols, which is what this file fixes: the same names, the same contract, and on Android the
++ * report is a logcat line plus the retained ring text rather than a register dump.
++ *
++ * Deliberately not a silent no-op: every entry writes what happened, so a crash on the device still
++ * leaves a trace in logcat instead of vanishing.
++ */
++#if defined(__ANDROID__)
++#include "colo.h"
++#include <android/log.h>
++#include <pthread.h>
++#include <stdio.h>
++#include <stdarg.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++#define TAG "Colosseum"
++#define RING_LINES 128
++#define RING_BYTES 4096
++
++static char ring[RING_LINES][RING_BYTES];
++static int ring_head, ring_count;
++static u64 mark_addr, mark_size;
++static pthread_mutex_t ring_lock = PTHREAD_MUTEX_INITIALIZER;
++
++void colo_ring_add(const char* text)
++{
++    if (!text) return;
++    pthread_mutex_lock(&ring_lock);
++    snprintf(ring[ring_head % RING_LINES], RING_BYTES, "%s", text);
++    ring_head++;
++    if (ring_count < RING_LINES) ring_count++;
++    pthread_mutex_unlock(&ring_lock);
++}
++
++void colo_ring_addf(const char* fmt, ...)
++{
++    char line[RING_BYTES];
++    va_list ap;
++    va_start(ap, fmt);
++    vsnprintf(line, sizeof line, fmt, ap);
++    va_end(ap);
++    colo_ring_add(line);
++}
++
++void colo_crash_mark(u64 addr, u64 size)
++{
++    mark_addr = addr;
++    mark_size = size;
++}
++
++/* Report and stop. Android has no core to leave behind, so the last lines of the ring go to
++ * logcat: that is the evidence someone can actually read from the device. */
++void colo_crash_message(const char* what)
++{
++    __android_log_print(ANDROID_LOG_ERROR, TAG, "crash: %s", what ? what : "(no message)");
++    __android_log_print(ANDROID_LOG_ERROR, TAG, "memory range: %llx + %llx",
++                        (unsigned long long)mark_addr, (unsigned long long)mark_size);
++    for (int i = 0; i < ring_count; i++) {
++        int at = (ring_head - ring_count + i + RING_LINES * 2) % RING_LINES;
++        __android_log_print(ANDROID_LOG_ERROR, TAG, "  %s", ring[at]);
++    }
++    fflush(NULL);
++    _exit(3);
++}
++
++void colo_crash_signal(int sig, siginfo_t* si, void* uc)
++{
++    (void)uc;
++    char line[128];
++    snprintf(line, sizeof line, "signal %d at %p", sig, si ? si->si_addr : NULL);
++    colo_crash_message(line);
++}
++
++/* The game's own panic (fn_800060F0: message, then file and line). Retail shows it and halts;
++ * host/crash.c wraps it so the message survives instead of recursing. Same contract here, minus
++ * the parts that need an x86 ucontext. */
++void __wrap_fn_800060F0(const char* file, s32 line, const char* fmt, ...)
++{
++    char body[900];
++    body[0] = 0;
++    if (fmt) {
++        va_list ap;
++        va_start(ap, fmt);
++        vsnprintf(body, sizeof body, fmt, ap);
++        va_end(ap);
++    }
++    char message[1024];
++    snprintf(message, sizeof message, "game panic: %s  [%s:%d]", body, file ? file : "?", (int)line);
++    colo_crash_message(message);
++}
++#endif
+diff --git a/tools/link.py b/tools/link.py
+index e40473b..aa18ff2 100644
+--- a/tools/link.py
++++ b/tools/link.py
+@@ -145,7 +145,7 @@ def thp_obj(src):
+         sh(['ld', '-r', '-arch', ARCH] + [x for n in keep if '_sms_' + n in defs for x in ('-exported_symbol', '_sms_' + n)] + [o + '.full.o', '-o', o])
+         return o
+     sh([OBJCOPY] + ['--redefine-sym=%s=sms_%s' % (n, n) for n in keep] + ['--keep-global-symbol=sms_%s' % n for n in keep]
+-       + (['--globalize-symbol=sms_%s' % n for n in keep] if ANDROID else [])
++       + (['--globalize-symbol=%s' % n for n in keep] if ANDROID else [])
+        + ['--keep-global-symbol=' + n for n in ('DCFlushRange', 'DCZeroRange', 'memcpy', 'lrintf')] + [o])
+     return o
+ host_objs += [thp_obj(P + '/ext/sms_thp/THPDec.c'), thp_obj(P + '/ext/sms_thp/THPAudio.c')]
+@@ -391,17 +391,17 @@ elif ANDROID:
+     #    but has to be started by something — Android will not execve a file an app wrote.
+     if os.environ.get('COLO_ANDROID_EXE'):
+         cmd = HOSTCXX + ['-no-pie', '-o', out, '-Wl,--image-base=0x20000000',
+-                         '-Wl,--allow-multiple-definition', '-rdynamic', WRAP] + \
++                         '-Wl,--allow-multiple-definition', '-Wl,--no-as-needed', '-Wl,--defsym=main=SDL_main', '-rdynamic', WRAP] + \
+               host_objs + gen_objs + objs + GX_LIBS + \
+               [L + '/syms.ld', B + '/sms_gx/_sdl2-build/libSDL2.a',
+                '-lEGL', '-lGLESv3', '-lGLESv1_CM', '-lOpenSLES', '-llog', '-landroid', '-ldl', '-lm']
+     else:
+         cmd = HOSTCXX + ['-shared', '-o', out, '-Wl,--allow-multiple-definition',
+-               '-Wl,-soname,libsms_port.so', WRAP] + host_objs + gen_objs + objs + GX_LIBS + \
++               '-Wl,--no-as-needed', '-Wl,--defsym=main=SDL_main', '-Wl,-soname,libsms_port.so', WRAP] + host_objs + gen_objs + objs + GX_LIBS + \
+               [L + '/syms.ld', B + '/sms_gx/_sdl2-build/libSDL2.a',
+                '-lEGL', '-lGLESv3', '-lGLESv1_CM', '-lOpenSLES', '-llog', '-landroid', '-ldl', '-lm']
+ else:
+-    cmd = ['g++', '-no-pie', '-o', out, '-Wl,-Ttext-segment=0x20000000', '-Wl,--no-warn-rwx-segments', '-Wl,--allow-multiple-definition', '-rdynamic', WRAP] + host_objs + gen_objs + objs + \
++    cmd = ['g++', '-no-pie', '-o', out, '-Wl,-Ttext-segment=0x20000000', '-Wl,--no-warn-rwx-segments', '-Wl,--allow-multiple-definition', '-Wl,--no-as-needed', '-Wl,--defsym=main=SDL_main', '-rdynamic', WRAP] + host_objs + gen_objs + objs + \
+           GX_LIBS + [L + '/syms.ld', '-lSDL2', '-lEGL', '-ldl', '-lpthread', '-lm']
+ open(L + '/cmd.rsp', 'w').write(rsp(cmd[1:]))
+ r = subprocess.run([cmd[0], '@' + L + '/cmd.rsp'], capture_output=True, text=True)
+-- 
+2.55.0
+

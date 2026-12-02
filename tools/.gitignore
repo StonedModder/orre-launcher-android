@@ -1,0 +1,5 @@
+# thor.sh run artifacts (logcat, screenshots) are evidence, not source.
+.thor/
+
+# boot.sh run artifacts: logcat, instrumentation output and verdicts.
+.boot/

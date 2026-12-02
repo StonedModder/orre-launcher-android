@@ -1,0 +1,4 @@
+{
+  "//": "Not a vendored file: it only tells Node that the modules in this folder are CommonJS (disc.js, fsys.js, gx-texture.js, hsd-model.js and pokedex.js use require/module.exports) while web/ itself is ESM. esbuild ignores this file. The .js files beside it are byte-for-byte copies of colosseum-launcher @ 78a970f and must stay that way; see web/upstream-lock.json.",
+  "type": "commonjs"
+}

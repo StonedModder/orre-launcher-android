@@ -1,0 +1,105 @@
+From 80d596c16b2ac101e39fe0f3175e58c9af0af85c Mon Sep 17 00:00:00 2001
+From: ItsDeidara <itsdeidara@users.noreply.github.com>
+Date: Mon, 9 Nov 2026 11:39:00 -0500
+Subject: [PATCH] link: drop a stub that was never needed, and be honest about
+ --allow-multiple-definition
+
+host/sdk.c defines fn_800A1E54, so android_imports.c now carries only the five libc shims.
+
+I claimed twice that --allow-multiple-definition had been removed from the shared link; both
+times the edit had matched the COLO_ANDROID_EXE branch instead. Removing it for real shows four
+duplicates the flag was hiding: colo_GSlogWrite, GStextureGetGXformat, fn_80012858, fn_800D6A80,
+all renderer-vs-game/host. The flag is back with a comment naming them, and the COLO_ANDROID_EXE
+branch is gone: Android refuses non-PIE, measured, so it could only ever build something that
+cannot run.
+---
+ host/android_imports.c | 15 ---------------
+ tools/link.py          | 40 ++++++++++++++++++++++++----------------
+ 2 files changed, 24 insertions(+), 31 deletions(-)
+
+diff --git a/host/android_imports.c b/host/android_imports.c
+index bffad26..1554574 100644
+--- a/host/android_imports.c
++++ b/host/android_imports.c
+@@ -9,9 +9,6 @@
+  *     so sin/cos/fmod go through dlopen("libm.so") + dlsym, which reaches bionic's implementation
+  *     rather than this file's.
+  *
+- *  2. fn_800A1E54: a game function whose source is outside the compiled unit set. It is stubbed and
+- *     LOGS, returning 0, rather than silently pretending to work. Anything that depends on its real
+- *     behaviour is unfinished, and the log says so.
+  */
+ #if defined(__ANDROID__)
+ #include "colo.h"
+@@ -77,16 +74,4 @@ int sprintf(char* out, const char* fmt, ...)
+     return n;
+ }
+ 
+-/* ---- 3. a game function outside the compiled set -------------------------------------------- */
+-
+-void fn_800A1E54(void* a, u32 v)
+-{
+-    static int told;
+-    if (!told) {
+-        told = 1;
+-        __android_log_print(ANDROID_LOG_WARN, TAG,
+-                            "fn_800A1E54 is a stub on Android (a=%p v=%u): its source is outside the "
+-                            "compiled unit set, so anything that depends on it is unfinished", a, v);
+-    }
+-}
+ #endif
+diff --git a/tools/link.py b/tools/link.py
+index fcfdd2b..8cc83fe 100644
+--- a/tools/link.py
++++ b/tools/link.py
+@@ -400,23 +400,31 @@ if WIN:
+           [L + '/syms.ld', '-lSDL2', '-ld3d11', '-ldxgi', '-lopengl32', '-lwinmm', '-lws2_32', '-limm32', '-lversion', '-lsetupapi', '-ldinput8',
+            '-lkernel32', '-luser32', '-lgdi32', '-lshell32', '-lole32', '-loleaut32', '-luuid', '-ladvapi32', '-lshlwapi', '-lm']
+ elif ANDROID:
+-    # Two shapes, and which one Android permits is the open question:
+-    #  - shared (default): linker64 loads it, but the game's absolute 32-bit relocations
+-    #    (R_ARM_ABS32 against pinned symbols) cannot live in a PIE, so this only links once the
+-    #    code/data split in docs/ANDROID-LOADER.md exists.
+-    #  - COLO_ANDROID_EXE=1: a fixed-address ET_EXEC exactly like the Linux build, which links today
+-    #    but has to be started by something — Android will not execve a file an app wrote.
++    # One shape: a shared object. Measured on the Thor, an app *may* execve a binary it owns, but
++    # Android refuses a non-PIE one outright ("Android 5.0 and later only support position-independent
++    # executables"), so a fixed-address ET_EXEC can never run and the old COLO_ANDROID_EXE branch is
++    # gone rather than left as a path that builds something the platform will not start.
++    #
++    # The game's absolutely-pinned data still works because an R_ARM_REL32 against an absolute symbol
++    # cannot live in a PIE, while a GOT entry can hold the absolute value. That is why the game units
++    # are compiled -fPIC with dso_local stripped (tools/cc_unit.py).
+     if os.environ.get('COLO_ANDROID_EXE'):
+-        cmd = HOSTCXX + ['-no-pie', '-o', out, '-Wl,--image-base=0x20000000',
+-                         '-Wl,--allow-multiple-definition', '-Wl,--no-as-needed', '-Wl,--defsym=main=SDL_main', '-rdynamic', WRAP] + \
+-              host_objs + gen_objs + objs + GX_LIBS + \
+-              [L + '/syms.ld', B + '/sms_gx/_sdl2-build/libSDL2.a',
+-               '-lEGL', '-lGLESv3', '-lGLESv1_CM', '-lOpenSLES', '-llog', '-landroid', '-ldl', '-lm']
+-    else:
+-        cmd = HOSTCXX + ['-shared', '-o', out, '-Wl,--allow-multiple-definition',
+-               '-Wl,--no-as-needed', '-Wl,--defsym=main=SDL_main', '-Wl,-soname,libsms_port.so', WRAP] + host_objs + gen_objs + objs + GX_LIBS + \
+-              [L + '/syms.ld', B + '/sms_gx/_sdl2-build/libSDL2.a',
+-               '-lEGL', '-lGLESv3', '-lGLESv1_CM', '-lOpenSLES', '-llog', '-landroid', '-ldl', '-lm']
++        raise SystemExit('COLO_ANDROID_EXE=1 builds a non-PIE image, which Android refuses to run '
++                         '(measured on the Thor). Unset it; the shared object is the only shape.')
++    # --allow-multiple-definition is load-bearing here, and not a convenience: the renderer
++    # (libsms_gx.a, linked whole so its self-registering constructors survive) defines four symbols
++    # the game or host also define — colo_GSlogWrite, GStextureGetGXformat, fn_80012858, fn_800D6A80.
++    # Removing the flag fails the link on exactly those. Deciding which definition should win is
++    # real work, and until it is done the flag stays with this note rather than silently choosing.
++    # It is a candidate cause for the glslang initialiser crash: a mis-bound symbol would explain a
++    # null dereference nothing in that dependency can reach.
++    cmd = HOSTCXX + ['-shared', '-o', out, '-Wl,--allow-multiple-definition',
++           '-Wl,--no-as-needed', '-Wl,--defsym=main=SDL_main', '-Wl,-soname,libsms_port.so', WRAP] + host_objs + gen_objs + objs + GX_LIBS + \
++          [L + '/syms.ld', B + '/sms_gx/_sdl2-build/libSDL2.a',
++           '-lEGL', '-lGLESv3', '-lGLESv1_CM', '-lOpenSLES', '-llog', '-landroid', '-ldl', '-lm',
++           # Android ships no libc++_shared.so: an app either bundles it or static-links it. One
++           # fewer file to keep in step with the NDK is worth more than the size saved.
++           '-static-libstdc++']
+ else:
+     cmd = ['g++', '-no-pie', '-o', out, '-Wl,-Ttext-segment=0x20000000', '-Wl,--no-warn-rwx-segments', '-Wl,--allow-multiple-definition', '-Wl,--no-as-needed', '-Wl,--defsym=main=SDL_main', '-rdynamic', WRAP] + host_objs + gen_objs + objs + \
+           GX_LIBS + [L + '/syms.ld', '-lSDL2', '-lEGL', '-ldl', '-lpthread', '-lm']
+-- 
+2.55.0
+

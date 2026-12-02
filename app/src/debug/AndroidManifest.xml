@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+      Debug-only: a real DocumentsProvider so instrumented tests can exercise the same SAF path a
+      player uses, without a human tapping through the system UI. Release builds do not contain
+      this provider.
+    -->
+    <application>
+        <provider
+            android:name=".testing.FixtureDocumentsProvider"
+            android:authorities="${applicationId}.fixtures"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
+    </application>
+</manifest>

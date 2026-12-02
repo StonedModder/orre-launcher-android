@@ -1,0 +1,27 @@
+{
+  "upstream": {
+    "repository": "https://github.com/chasem-dev/colosseum-launcher",
+    "commit": "78a970fb385adaf485e320f8aae733f4dccb1bd9",
+    "shortCommit": "78a970f",
+    "version": "0.3.0",
+    "source": "src/",
+    "note": "Vendored verbatim. Do not edit: web/scripts/verify-upstream.sh and DiscBridgeHashTest re-hash every file against this lock."
+  },
+  "files": {
+    "disc.js": "282cf036d184632e326f952386ae015acc5b06ca92d2a74784cbe9fcbbf528db",
+    "fsys.js": "c2f08c3b066f1487fe5369e2f583bd90a34d0f9a14db154d51ad09460b696d5c",
+    "gx-texture.js": "7e0f961d4d2f02120f2f7846a6e948dba2fb09b6089f562dca64896290685ec0",
+    "hsd-model.js": "f9b1037475cd1b89040563a357c358fdb0b62293bd21845af4d0cd8c12307383",
+    "model-rig.js": "4f9c17737cd94a4f83652c47fbb95d9ca0c9042c8cdfab389dea719b7d6ba492",
+    "pokedex.js": "354dbd6903f5a821f725633c9e4699fd62f184feccc39227ab3ce9ca633bc417"
+  },
+  "three": {
+    "package": "three",
+    "version": "0.186.1",
+    "note": "The upstream package.json pin (^0.186.1). r186 splits the classic build into three.module.js + three.core.js, so both are copied into the asset folder and imported relatively.",
+    "files": {
+      "three.module.js": "9052042d676cb0fdc1ddfefe193053f34b7ac0513a616fdac4535d49987812ea",
+      "three.core.js": "9edde002b066a9a05676a6127f67735b62baf399bdea529f2f7e31657da769e6"
+    }
+  }
+}

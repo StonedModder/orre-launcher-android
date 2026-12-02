@@ -1,0 +1,81 @@
+From ecdcf8c83241945f45504864681241cd1ac5da65 Mon Sep 17 00:00:00 2001
+From: ItsDeidara <itsdeidara@users.noreply.github.com>
+Date: Mon, 9 Nov 2026 00:40:41 -0500
+Subject: [PATCH] tools: an android target for the game build
+
+COLO_TARGET=android selects bionic's aarch64 triple and the NDK sysroot in place of
+-nostdinc, and reuses the existing arm64 IR path (befix --arm64). Smoke-tested with
+NDK r26d: the three-stage compile emits 'ELF 64-bit LSB relocatable, ARM aarch64'.
+The link stage and host/android.c are not included; desktop builds are unchanged.
+---
+ tools/cc_unit.py |  9 ++++++++-
+ tools/cflags.py  | 19 ++++++++++++++++++-
+ 2 files changed, 26 insertions(+), 2 deletions(-)
+
+diff --git a/tools/cc_unit.py b/tools/cc_unit.py
+index adae4d0..34b85b5 100644
+--- a/tools/cc_unit.py
++++ b/tools/cc_unit.py
+@@ -9,7 +9,7 @@ rewritten for COFF (tools/coffasm.py) and assembled as a Windows object. For nat
+ silicon (COLO_ARCH=arm64) the IR is arm64's (befix.py --arm64): ELF, with Apple's convention."""
+ import os, re, runpy, subprocess, sys
+ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+-from cflags import P, M, CLANG, CLANG_INC, GAME_CFLAGS, WINDOWS, ARM64
++from cflags import P, M, CLANG, CLANG_INC, GAME_CFLAGS, WINDOWS, ARM64, ANDROID
+ import unit_cache
+ 
+ 
+@@ -19,6 +19,13 @@ ASSEMBLE = ['--target=x86_64-w64-windows-gnu', '-Wno-everything', '-c'] if WINDO
+ if ARM64:
+     LOWER = ['--target=arm64-apple-macos11.0-elf', '-fno-pic', '-O2', '-ffp-contract=off', '-Wno-everything', '-S']
+     ASSEMBLE = ['--target=arm64-apple-macos11.0-elf', '-c']
++if ANDROID:
++    # Same object format as the Apple arm64 target (ELF, little-endian) but bionic's triple, so the
++    # symbols carry Android's names and the objects can link against the NDK's libraries. -fno-pic
++    # matches the desktop image: the port lays its own image out and relocates it itself.
++    LOWER = ['--target=aarch64-linux-android' + os.environ.get('COLO_ANDROID_API', '26'),
++             '-fno-pic', '-O2', '-ffp-contract=off', '-Wno-everything', '-S']
++    ASSEMBLE = ['--target=aarch64-linux-android' + os.environ.get('COLO_ANDROID_API', '26'), '-c']
+ 
+ 
+ def run(cmd, **kw):
+diff --git a/tools/cflags.py b/tools/cflags.py
+index 8d45c7c..7220ed3 100644
+--- a/tools/cflags.py
++++ b/tools/cflags.py
+@@ -18,7 +18,11 @@ M = os.environ.get('COLO_MIRROR', P + '/build/mirror')
+ CLANG = shlex.split(os.environ.get('COLO_CLANG', 'clang'), posix=True)
+ TARGET = os.environ.get('COLO_TARGET') or ('windows' if sys.platform in ('win32', 'cygwin', 'msys') else 'linux')
+ WINDOWS = TARGET == 'windows'
+-ARM64 = sys.platform == 'darwin' and os.environ.get('COLO_ARCH') == 'arm64'
++# Android is arm64 and little-endian like Apple silicon, but it is neither macOS nor Linux: the
++# object format is plain ELF for aarch64 and the C library comes from the NDK's sysroot, so the
++# compiler settings differ even though the game's own IR path is the same (befix.py --arm64).
++ANDROID = TARGET == 'android'
++ARM64 = ANDROID or (sys.platform == 'darwin' and os.environ.get('COLO_ARCH') == 'arm64')
+ 
+ 
+ def compiler_problem(code):
+@@ -63,6 +67,19 @@ if WINDOWS:
+ if ARM64:
+     GAME_CFLAGS += ['-ffp-contract=off', '-ftrivial-auto-var-init=zero']
+ 
++# Android: the game is compiled freestanding against clang's own headers on the desktop targets, but
++# these objects have to link against bionic (libc, libm, liblog) and libc++, so the NDK sysroot and
++# its C++ headers are added instead of -nostdinc. COLO_ANDROID_API must match the APK's minSdk.
++if ANDROID:
++    _api = os.environ.get('COLO_ANDROID_API', '26')
++    _sysroot = os.environ.get('COLO_ANDROID_SYSROOT') or ''
++    if not _sysroot:
++        raise SystemExit('COLO_TARGET=android needs COLO_ANDROID_SYSROOT '
++                         '(the NDK\'s toolchains/llvm/prebuilt/<host>/sysroot)')
++    GAME_CFLAGS = [f for f in GAME_CFLAGS if f not in ('-nostdinc',) and not f.startswith('--target=x86_64-linux-gnux32')]
++    GAME_CFLAGS += ['--target=aarch64-linux-android' + _api, '--sysroot=' + _sysroot,
++                    '-D__ANDROID__=1', '-DCOLO_ANDROID=1']
++
+ 
+ # the target, the headers and the version the game needs, on a file that uses all three
+ CHECK = '#include <stddef.h>\n#if __clang_major__ < 19\n#error clang 19 or newer is needed\n#endif\nsize_t colo_check;\n'
+-- 
+2.55.0
+

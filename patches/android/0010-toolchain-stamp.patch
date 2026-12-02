@@ -1,0 +1,47 @@
+From c9975ff9929c56653730729d225fabf8c2a24a24 Mon Sep 17 00:00:00 2001
+From: ItsDeidara <itsdeidara@users.noreply.github.com>
+Date: Mon, 9 Nov 2026 11:15:03 -0500
+Subject: [PATCH] link: invalidate host objects when the toolchain changes
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+cc() caches by mtime, so objects built for x86 survived a switch to armv7 and ld.lld rejected
+them as 'incompatible with armelf_linux_eabi' — an error that reads like broken code and is
+not. A stamp of the compiler command plus flags now clears build/host when it changes; tested
+by writing a bogus stamp, which produced 'toolchain changed, cleared' and a clean rebuild.
+---
+ tools/link.py | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/tools/link.py b/tools/link.py
+index aa18ff2..fcfdd2b 100644
+--- a/tools/link.py
++++ b/tools/link.py
+@@ -111,6 +111,23 @@ HOST_FLAGS = ['-D_POSIX_THREAD_SAFE_FUNCTIONS=200112L', '-D_FILE_OFFSET_BITS=64'
+     ['-F' + os.path.dirname(SDL_FW), '-Wno-deprecated-declarations'] + (['-ffp-contract=off'] if ARM64 else []) if MAC else \
+     ['-fPIC', '-D_POSIX_THREAD_SAFE_FUNCTIONS=200112L', '-D_FILE_OFFSET_BITS=64'] if ANDROID else ['-fno-pie']
+ HEADERS = [P + '/host/colo.h', P + '/host/win32.h', P + '/host/macos.h']
++# cc() caches by mtime, which cannot tell an object built for x86 from one built for armv7. Switching
++# targets without clearing build/host leaves objects ld.lld rejects as "incompatible with
++# armelf_linux_eabi" — an error that reads like a code problem and is not. Recording the toolchain
++# signature next to the objects makes a target change invalidate them by itself.
++def _toolchain_stamp():
++    import hashlib
++    sig = ' '.join(HOSTCC + HOST_FLAGS + (['-fPIC'] if ANDROID else []))
++    return hashlib.sha256(sig.encode()).hexdigest()[:16] + '\n'
++
++_stamp_path = B + '/host/.toolchain'
++_want = _toolchain_stamp()
++_have = open(_stamp_path).read() if os.path.exists(_stamp_path) else ''
++if _have != _want:
++    for _old in glob.glob(B + '/host/*.o'):
++        os.remove(_old)
++    open(_stamp_path, 'w').write(_want)
++    print('link: toolchain changed, cleared %s' % (B + '/host'))
+ def cc(src):
+     o = B + '/host/' + os.path.basename(src) + '.o'
+     if os.path.exists(o) and os.path.getmtime(o) > os.path.getmtime(src) and all(os.path.getmtime(o) > os.path.getmtime(h) for h in HEADERS if os.path.exists(h)):
+-- 
+2.55.0
+

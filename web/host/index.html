@@ -1,0 +1,62 @@
+<!doctype html>
+<!--
+  The Pokédex stage, as the app's WebView loads it:
+    https://appassets.androidplatform.net/pokedex/index.html?national=196&form=default
+
+  Everything it needs is in this folder (pokedex-stage.js, pokedex-stage.css and the two three.js
+  files the build copies in). No network, no localStorage: the disc arrives through the ColoHost
+  bridge and the selection arrives in the query string or through window.pokedexApi.select().
+-->
+<html lang="en" class="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>Pokédex</title>
+  <link rel="stylesheet" href="./pokedex-stage.css">
+</head>
+<body>
+  <main id="page-pokedex" class="pokedex-page">
+    <header class="pokedex-head">
+      <div class="pokedex-heading">
+        <span id="pokedex-number" class="pokedex-number"></span>
+        <h1 id="pokedex-name">Pokédex</h1>
+        <span id="pokedex-types" class="pokedex-types"></span>
+      </div>
+      <p id="pokedex-summary" class="pokedex-summary">Reading your disc…</p>
+    </header>
+
+    <div class="pokedex-stage-wrap">
+      <canvas id="stage" class="pokedex-stage" tabindex="0"
+              aria-label="The Pokémon's model. Drag to turn it, pinch or scroll to zoom."></canvas>
+      <div id="pokedex-status" class="pokedex-status" role="status" hidden>
+        <span class="pokedex-loader" aria-hidden="true"></span>
+        <span id="pokedex-status-text"></span>
+      </div>
+      <div class="pokedex-stage-controls">
+        <label id="pokedex-form-field" hidden><span>Look</span><select id="pokedex-form"></select></label>
+      </div>
+    </div>
+
+    <section id="pokedex-info" class="pokedex-info" hidden>
+      <div id="pokedex-availability" class="pokedex-availability">
+        <svg class="pokedex-lock" viewBox="0 0 20 20" aria-hidden="true">
+          <rect x="4" y="9" width="12" height="8.5" rx="2"/>
+          <path d="M6.5 9V6.5a3.5 3.5 0 0 1 7 0V9"/>
+        </svg>
+        <div><strong id="pokedex-availability-label"></strong><p id="pokedex-availability-note"></p></div>
+      </div>
+      <div class="pokedex-facts">
+        <dl id="pokedex-stats" class="pokedex-stats"></dl>
+        <dl class="pokedex-traits">
+          <dt>Height</dt><dd id="pokedex-height"></dd>
+          <dt>Weight</dt><dd id="pokedex-weight"></dd>
+          <dt>Abilities</dt><dd id="pokedex-abilities"></dd>
+          <dt id="pokedex-evolves-label">Evolves into</dt><dd id="pokedex-evolves"></dd>
+        </dl>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="./pokedex-stage.js"></script>
+</body>
+</html>

@@ -1,0 +1,28 @@
+{
+  "app": "colosseum-launcher-droid",
+  "note": "What's new for the Android app. The desktop launcher keeps its own changelog; this file only describes the port.",
+  "releases": [
+    {
+      "version": "0.2.0",
+      "date": "2026-11-09",
+      "title": "Plays the port, not an emulator",
+      "changes": [
+        "Play now starts the game's own native program, the same one the desktop launcher builds. No emulator is involved anywhere.",
+        "When the native core is not installed, the Play screen says exactly what is missing and where it looked, instead of pointing at software this app does not use."
+      ]
+    },
+    {
+      "version": "0.1.0",
+      "date": "2026-11-08",
+      "title": "First Android build",
+      "changes": [
+        "Choose your own disc image with Android's file picker: the app checks it is the North American Pokémon Colosseum disc (GC6E01, revision 0) and explains anything else in plain words.",
+        "Install the 4x HD texture pack: about 2 GB, resumable, checked against its published SHA-256 before it is unpacked.",
+        "Keep memory card saves in one place: import a .gci, export one back, back them all up as a dated zip, restore, delete.",
+        "A second screen panel for dual-screen handhelds like the AYN Thor: disc and Play on the bottom screen, the four newest saves with one-tap backup, and the live log while setup runs.",
+        "Wide screens get a two-column layout instead of a stretched phone screen.",
+        "Browse the 3D Pokédex built from your own disc, the same models the desktop launcher shows."
+      ]
+    }
+  ]
+}

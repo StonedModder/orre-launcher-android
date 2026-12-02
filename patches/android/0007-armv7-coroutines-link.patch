@@ -1,0 +1,210 @@
+From 29140dd2c863599453e03277b5ef4eaa0b2ae086 Mon Sep 17 00:00:00 2001
+From: ItsDeidara <itsdeidara@users.noreply.github.com>
+Date: Mon, 9 Nov 2026 10:49:07 -0500
+Subject: [PATCH] host: an armv7 coroutine switch, and the last Android link
+ pieces
+
+host/ctx_armv7.c is the AAPCS32 sibling of ctx_arm64.c (same contract, smaller callee-saved
+set: r4-r11, sp, lr), so gsthread.c works on 32-bit Android where bionic has no ucontext.
+
+Also in link.py: globalize the renamed THP symbols (ARM keeps them local), link EGL/GLESv3/
+GLESv1/OpenSLES for SDL2's Android backend, and COLO_ANDROID_EXE=1 selects a fixed-address
+ET_EXEC (--image-base) instead of a shared object.
+
+State: 1632 game objects + renderer + GBA core link up to the symbol script, which pins libc
+names (sin, sprintf) that bionic does not resolve there.
+---
+ host/ctx_armv7.c | 102 +++++++++++++++++++++++++++++++++++++++++++++++
+ host/ctx_armv7.h |  28 +++++++++++++
+ tools/link.py    |  24 ++++++++---
+ 3 files changed, 148 insertions(+), 6 deletions(-)
+ create mode 100644 host/ctx_armv7.c
+ create mode 100644 host/ctx_armv7.h
+
+diff --git a/host/ctx_armv7.c b/host/ctx_armv7.c
+new file mode 100644
+index 0000000..f7528a4
+--- /dev/null
++++ b/host/ctx_armv7.c
+@@ -0,0 +1,102 @@
++/* The 32-bit ARM coroutine and low-stack pieces (ctx_armv7.c).
++ *
++ * The sibling of ctx_arm64.c, for armeabi-v7a. Bionic has no getcontext/makecontext/swapcontext
++ * (NDK r29's <ucontext.h> is only <sys/ucontext.h>, the struct a signal handler gets), so the GS
++ * engine's cooperative threads switch through hand-written assembly here instead.
++ *
++ * AAPCS32 callee-saved: r4-r11, sp, lr. That is everything a switch has to preserve — the
++ * caller-saved registers are by definition not live across the call that performs the switch.
++ *
++ * The coroutine's stack frame is laid out so that the first switch "returns" into colo_ctx_start
++ * with the function in r4 and its argument in r5:
++ *
++ *   sp -> [ pad ][ r4 ][ r5 ][ r6 ][ r7 ][ r8 ][ r9 ][ r10 ][ r11 ][ lr=colo_ctx_start ]
++ *
++ * colo_ctx_swap pushes r4-r11 and lr (9 words), pads to a 8-byte aligned 40, and pops the same
++ * 9 words with pc taking lr's place.
++ */
++#if defined(__arm__) && defined(__ANDROID__)
++#include "ctx_armv7.h"
++#include <pthread.h>
++#include <setjmp.h>
++#include <string.h>
++
++/* ---------------------------------------------------------------- running on a low stack */
++/* fn's argument in r0, sp 8-byte aligned. r4 (callee-saved) keeps the thread's own sp. */
++__attribute__((noinline)) static void* call_on(void* top, void* (*fn)(void*), void* arg)
++{
++    register void* r0 __asm__("r0") = arg;
++    __asm__ volatile(
++        "mov r4, sp\n\t"
++        "mov sp, %[top]\n\t"
++        "blx %[fn]\n\t"
++        "mov sp, r4"
++        : "+r"(r0)
++        : [top] "r"(top), [fn] "r"(fn)
++        : "r1", "r2", "r3", "r4", "r12", "lr", "cc", "memory");
++    return r0;
++}
++
++typedef struct StackRun { jmp_buf jb; struct StackRun* outer; } StackRun;
++#define run_setjmp(b) setjmp(b)
++#define run_longjmp(b) longjmp(b, 1)
++static __thread StackRun* t_run;
++
++void* colo_run_on_stack(gptr stack, u32 size, void* (*fn)(void*), void* arg)
++{
++    StackRun run;
++    run.outer = t_run;
++    void* volatile ret = NULL;
++    if (run_setjmp(run.jb) == 0) {
++        t_run = &run;
++        ret = call_on((void*)(((uintptr_t)G(stack) + size) & ~(uintptr_t)7), fn, arg);
++    }
++    t_run = run.outer;
++    return ret;
++}
++
++void colo_thread_exit(void)
++{
++    if (t_run) run_longjmp(t_run->jb);
++    pthread_exit(NULL);
++}
++
++/* ---------------------------------------------------------------- coroutines */
++__asm__(
++    ".text\n"
++    ".syntax unified\n"
++    ".thumb\n"
++    ".p2align 2\n"
++    ".globl colo_ctx_swap\n"
++    ".thumb_func\n"
++    ".type colo_ctx_swap, %function\n"
++    "colo_ctx_swap:\n"
++    "  push {r4-r11, lr}\n"
++    "  sub sp, sp, #4\n"
++    "  mov r9, sp\n"
++    "  str r9, [r0]\n"
++    "  ldr r9, [r1]\n"
++    "  mov sp, r9\n"
++    "  add sp, sp, #4\n"
++    "  pop {r4-r11, pc}\n"
++    /* a new context's first switch returns here, with the function in r4, its argument in r5 */
++    ".globl colo_ctx_start\n"
++    ".thumb_func\n"
++    ".type colo_ctx_start, %function\n"
++    "colo_ctx_start:\n"
++    "  mov r0, r5\n"
++    "  blx r4\n"
++    "  udf #1\n");
++extern char colo_ctx_start[] __asm__("colo_ctx_start");
++
++void colo_ctx_make(ColoCtx* c, gptr stack, u32 size, void (*fn)(void*), void* arg)
++{
++    uintptr_t top = ((uintptr_t)G(stack) + size) & ~(uintptr_t)7;
++    u32* sp = (u32*)(top - 40);
++    memset(sp, 0, 40);
++    sp[1] = (u32)(uintptr_t)fn;                 /* r4: the function */
++    sp[2] = (u32)(uintptr_t)arg;                /* r5: its argument */
++    sp[9] = (u32)(uintptr_t)colo_ctx_start;     /* lr: the first switch's return */
++    c->sp = sp;
++}
++#endif
+diff --git a/host/ctx_armv7.h b/host/ctx_armv7.h
+new file mode 100644
+index 0000000..bf7fcba
+--- /dev/null
++++ b/host/ctx_armv7.h
+@@ -0,0 +1,28 @@
++/* The 32-bit ARM coroutine and low-stack pieces (ctx_armv7.c).
++ *
++ * Same contract as ctx_arm64.h, for armeabi-v7a: bionic has no ucontext, so gsthread.c switches
++ * through these instead, and os.c runs its boot thread on a stack below 4 GiB with
++ * colo_run_on_stack. */
++#ifndef COLO_CTX_ARMV7_H
++#define COLO_CTX_ARMV7_H
++#include "colo.h"
++#if defined(__arm__) && defined(__ANDROID__)
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/* a coroutine context: its saved stack pointer */
++typedef struct { void* sp; } ColoCtx;
++void colo_ctx_make(ColoCtx* c, gptr stack, u32 size, void (*fn)(void*), void* arg);
++void colo_ctx_swap(ColoCtx* from, ColoCtx* to);
++
++/* run fn(arg) on another stack (below 4 GiB, from colo_low_alloc) and return its result */
++void* colo_run_on_stack(gptr stack, u32 size, void* (*fn)(void*), void* arg);
++/* leave the stack of colo_run_on_stack's (instead of pthread_exit) */
++void colo_thread_exit(void) __attribute__((noreturn));
++
++#ifdef __cplusplus
++}
++#endif
++#endif
++#endif
+diff --git a/tools/link.py b/tools/link.py
+index 70b8324..e40473b 100644
+--- a/tools/link.py
++++ b/tools/link.py
+@@ -145,6 +145,7 @@ def thp_obj(src):
+         sh(['ld', '-r', '-arch', ARCH] + [x for n in keep if '_sms_' + n in defs for x in ('-exported_symbol', '_sms_' + n)] + [o + '.full.o', '-o', o])
+         return o
+     sh([OBJCOPY] + ['--redefine-sym=%s=sms_%s' % (n, n) for n in keep] + ['--keep-global-symbol=sms_%s' % n for n in keep]
++       + (['--globalize-symbol=sms_%s' % n for n in keep] if ANDROID else [])
+        + ['--keep-global-symbol=' + n for n in ('DCFlushRange', 'DCZeroRange', 'memcpy', 'lrintf')] + [o])
+     return o
+ host_objs += [thp_obj(P + '/ext/sms_thp/THPDec.c'), thp_obj(P + '/ext/sms_thp/THPAudio.c')]
+@@ -382,12 +383,23 @@ if WIN:
+           [L + '/syms.ld', '-lSDL2', '-ld3d11', '-ldxgi', '-lopengl32', '-lwinmm', '-lws2_32', '-limm32', '-lversion', '-lsetupapi', '-ldinput8',
+            '-lkernel32', '-luser32', '-lgdi32', '-lshell32', '-lole32', '-loleaut32', '-luuid', '-ladvapi32', '-lshlwapi', '-lm']
+ elif ANDROID:
+-    # A shared library, not a fixed-address executable: Android will not let an app map and execute
+-    # its own image (measured, see the launcher's tools/android-exec-probe), so the game's code has to
+-    # live in something linker64 loads. The symbol script still pins the game's data addresses.
+-    cmd = HOSTCXX + ['-shared', '-o', out, '-Wl,--allow-multiple-definition',
+-           '-Wl,-soname,libsms_port.so', WRAP] + host_objs + gen_objs + objs + GX_LIBS + \
+-          [L + '/syms.ld', B + '/sms_gx/_sdl2-build/libSDL2.a', '-llog', '-landroid', '-ldl', '-lm']
++    # Two shapes, and which one Android permits is the open question:
++    #  - shared (default): linker64 loads it, but the game's absolute 32-bit relocations
++    #    (R_ARM_ABS32 against pinned symbols) cannot live in a PIE, so this only links once the
++    #    code/data split in docs/ANDROID-LOADER.md exists.
++    #  - COLO_ANDROID_EXE=1: a fixed-address ET_EXEC exactly like the Linux build, which links today
++    #    but has to be started by something — Android will not execve a file an app wrote.
++    if os.environ.get('COLO_ANDROID_EXE'):
++        cmd = HOSTCXX + ['-no-pie', '-o', out, '-Wl,--image-base=0x20000000',
++                         '-Wl,--allow-multiple-definition', '-rdynamic', WRAP] + \
++              host_objs + gen_objs + objs + GX_LIBS + \
++              [L + '/syms.ld', B + '/sms_gx/_sdl2-build/libSDL2.a',
++               '-lEGL', '-lGLESv3', '-lGLESv1_CM', '-lOpenSLES', '-llog', '-landroid', '-ldl', '-lm']
++    else:
++        cmd = HOSTCXX + ['-shared', '-o', out, '-Wl,--allow-multiple-definition',
++               '-Wl,-soname,libsms_port.so', WRAP] + host_objs + gen_objs + objs + GX_LIBS + \
++              [L + '/syms.ld', B + '/sms_gx/_sdl2-build/libSDL2.a',
++               '-lEGL', '-lGLESv3', '-lGLESv1_CM', '-lOpenSLES', '-llog', '-landroid', '-ldl', '-lm']
+ else:
+     cmd = ['g++', '-no-pie', '-o', out, '-Wl,-Ttext-segment=0x20000000', '-Wl,--no-warn-rwx-segments', '-Wl,--allow-multiple-definition', '-rdynamic', WRAP] + host_objs + gen_objs + objs + \
+           GX_LIBS + [L + '/syms.ld', '-lSDL2', '-lEGL', '-ldl', '-lpthread', '-lm']
+-- 
+2.55.0
+

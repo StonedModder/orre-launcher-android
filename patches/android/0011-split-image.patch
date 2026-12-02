@@ -1,0 +1,126 @@
+From b4d4017d188d4da25f3e8d1e81f15a46e711717c Mon Sep 17 00:00:00 2001
+From: ItsDeidara <itsdeidara@users.noreply.github.com>
+Date: Mon, 9 Nov 2026 11:16:12 -0500
+Subject: [PATCH] tools: split_image.py, and the layout bug it found
+
+The tool extracts the writable half of the linked image into a blob plus a manifest (2
+segments, 7.2 MB). Running it showed the image is not self-consistent on Android: the script
+pins lbl_8047A470 at 0x8047A470 while the segments start at 0x20807c00, so the code references
+addresses the image never maps. Layout must agree before the split can mean anything.
+---
+ tools/split_image.py | 103 +++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 103 insertions(+)
+ create mode 100644 tools/split_image.py
+
+diff --git a/tools/split_image.py b/tools/split_image.py
+new file mode 100644
+index 0000000..6fe2072
+--- /dev/null
++++ b/tools/split_image.py
+@@ -0,0 +1,103 @@
++#!/usr/bin/env python3
++"""Split the linked game image into the two halves Android needs.
++
++Android will only run position-independent code, but this game addresses its data with absolute
++32-bit retail addresses (that is why the `-shared` link fails on R_ARM_ABS32). The measured way out
++is to stop asking one file to be both:
++
++  * code      -> position independent, loaded by linker64
++  * data      -> a blob the host maps read/write at the addresses the code expects
++
++This tool takes the image the port already links (the fixed-address ET_EXEC) and writes the data
++half: every PT_LOAD segment that is writable, with the address it has to be mapped at. It does not
++pretend to finish the split — the code half needs the R_ARM_ABS32 relocations resolved against a
++fixed base, which is the next step — but it produces the blob and a manifest, and it refuses to
++guess when the image is not what it expects.
++
++    python3 tools/split_image.py build/colosseum build/game.dat build/game.json
++
++Header (little endian):
++
++    char     magic[8]   "COLODAT1"
++    u32      segments
++    u32      reserved
++    then per segment: u64 vaddr, u64 filesz, u64 memsz, u64 offset_in_blob
++"""
++import json
++import struct
++import sys
++
++PT_LOAD = 1
++PF_X = 1
++PF_W = 2
++MAGIC = b"COLODAT1"
++
++
++def read_segments(path):
++    """(p_type, p_flags, p_vaddr, p_filesz, p_memsz, p_offset) per program header."""
++    with open(path, "rb") as f:
++        head = f.read(52)
++        if head[:4] != b"\x7fELF":
++            raise SystemExit(f"{path}: not an ELF file")
++        if head[4] != 1:
++            raise SystemExit(f"{path}: not ELF32 (class {head[4]}) — this tool expects armv7")
++        little = head[5] == 1
++        e = "<" if little else ">"
++        e_phoff, = struct.unpack_from(e + "I", head, 28)
++        e_phentsize, e_phnum = struct.unpack_from(e + "HH", head, 42)
++        segments = []
++        for i in range(e_phnum):
++            f.seek(e_phoff + i * e_phentsize)
++            ph = f.read(e_phentsize)
++            p_type, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_flags, p_align = struct.unpack_from(
++                e + "IIIIIIII", ph, 0)
++            segments.append((p_type, p_flags, p_vaddr, p_filesz, p_memsz, p_offset))
++    return segments
++
++
++def main():
++    if len(sys.argv) != 4:
++        raise SystemExit(__doc__.strip().splitlines()[-1].strip())
++    image, blob_path, manifest_path = sys.argv[1:]
++
++    segments = read_segments(image)
++    writable = [s for s in segments if s[0] == PT_LOAD and s[1] & PF_W]
++    if not writable:
++        raise SystemExit(f"{image}: no writable PT_LOAD segment — is this the game image?")
++
++    # Code is writable in this image (the port relocates its own data), so a segment that is both
++    # writable and executable is code+data mixed and cannot be split by flags alone. Say so rather
++    # than produce a blob that silently contains code.
++    mixed = [s for s in writable if s[1] & PF_X]
++    if mixed:
++        raise SystemExit(
++            f"{image}: {len(mixed)} writable PT_LOAD segment(s) are also executable; the image mixes "
++            "code and data and needs an explicit layout before it can be split")
++
++    with open(image, "rb") as f, open(blob_path, "wb") as out:
++        header = MAGIC + struct.pack("<II", len(writable), 0)
++        out.write(header)
++        entries = []
++        offset = len(header) + 24 * len(writable)
++        for p_type, p_flags, p_vaddr, p_filesz, p_memsz, p_offset in writable:
++            f.seek(p_offset)
++            data = f.read(p_filesz)
++            if len(data) != p_filesz:
++                raise SystemExit(f"{image}: truncated segment at 0x{p_offset:x}")
++            out.write(data)
++            if p_memsz > p_filesz:
++                out.write(b"\0" * (p_memsz - p_filesz))
++            entries.append({"vaddr": p_vaddr, "filesz": p_filesz, "memsz": p_memsz, "offset": offset})
++            offset += p_memsz
++
++    with open(manifest_path, "w") as m:
++        json.dump({"image": image, "segments": entries}, m, indent=2)
++
++    total = sum(e["memsz"] for e in entries)
++    print(f"{blob_path}: {len(entries)} segments, {total} bytes of data")
++    for e in entries:
++        print(f"  0x{e['vaddr']:08x}  filesz={e['filesz']:>9}  memsz={e['memsz']:>9}")
++
++
++if __name__ == "__main__":
++    main()
+-- 
+2.55.0
+

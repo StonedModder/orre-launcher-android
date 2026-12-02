@@ -1,0 +1,72 @@
+From fd3e2f0f998ad0e39d4c6c569c710d14211ef00a Mon Sep 17 00:00:00 2001
+From: ItsDeidara <itsdeidara@users.noreply.github.com>
+Date: Mon, 9 Nov 2026 01:00:27 -0500
+Subject: [PATCH] sms_gx: the Vulkan backend builds for arm64 Android
+
+The Vulkan backend emulates the GL entry points, so it needs GL's types and constants rather
+than an implementation; it included GL/glcorearb.h directly and could not compile on Android.
+Route it through the same gl_gles3_compat.h the loader uses, and give that header the two
+desktop-only constants the emulation passes to its own sampler/framebuffer translation
+(GL_DEPTH_COMPONENT32, GL_CLAMP_TO_BORDER) and the APIENTRY/GLAPI spellings its signatures use.
+
+Verified with NDK r29 (clang 21): Vulkan=ON builds libsms_gx.a (28 MB) for arm64-v8a, the
+GLES3 path still builds, and the desktop configure is unchanged.
+---
+ ext/sms_gx/src/gl_gles3_compat.h | 23 +++++++++++++++++++++++
+ ext/sms_gx/src/vk/glvk_impl.h    |  7 +++++++
+ 2 files changed, 30 insertions(+)
+
+diff --git a/ext/sms_gx/src/gl_gles3_compat.h b/ext/sms_gx/src/gl_gles3_compat.h
+index 23b21f5..ae740ab 100644
+--- a/ext/sms_gx/src/gl_gles3_compat.h
++++ b/ext/sms_gx/src/gl_gles3_compat.h
+@@ -102,4 +102,27 @@ void smsGxGles3PointSize(GLfloat size);
+ void smsGxGles3LogicOp(GLenum opcode);
+ void smsGxGles3BindFragDataLocation(GLuint program, GLuint color, const GLchar* name);
+ 
++// The Vulkan backend's emulation of the GL entry points spells its signatures the desktop way
++// ("extern "C" const GLubyte* APIENTRY glGetString(...)"). <GLES3/gl3.h> defines neither macro, and
++// without them the parser reads them as the names of variables. They mean the same nothing here as
++// they do in glcorearb.h, where both expand away.
++#ifndef APIENTRY
++#define APIENTRY
++#endif
++#ifndef GLAPI
++#define GLAPI extern
++#endif
++#ifndef APIENTRYP
++#define APIENTRYP APIENTRY *
++#endif
++
++// Constants GLES3 has no name for but the Vulkan backend's emulation still passes around: it maps
++// them to sampler/framebuffer state itself, so the GL value is a key, not something the driver reads.
++#ifndef GL_DEPTH_COMPONENT32
++#define GL_DEPTH_COMPONENT32 0x81A7
++#endif
++#ifndef GL_CLAMP_TO_BORDER
++#define GL_CLAMP_TO_BORDER 0x812D
++#endif
++
+ #endif  // SMS_GX_GL_GLES3_COMPAT_H
+diff --git a/ext/sms_gx/src/vk/glvk_impl.h b/ext/sms_gx/src/vk/glvk_impl.h
+index b457290..2861a82 100644
+--- a/ext/sms_gx/src/vk/glvk_impl.h
++++ b/ext/sms_gx/src/vk/glvk_impl.h
+@@ -18,7 +18,14 @@
+ 
+ #include "volk.h"
+ #include "vk_mem_alloc.h"
++#if defined(__ANDROID__)
++// The Vulkan backend emulates the GL entry points, so it needs GL's types and constants, not a GL
++// implementation. Android has no GL/glcorearb.h: the same compat header the loader uses supplies
++// GLES3's declarations plus the desktop-only names the emulation mirrors.
++#include "../gl_gles3_compat.h"
++#else
+ #include <GL/glcorearb.h>
++#endif
+ 
+ #include <stddef.h>
+ #include <stdint.h>
+-- 
+2.55.0
+

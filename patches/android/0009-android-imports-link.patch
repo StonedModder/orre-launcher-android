@@ -1,0 +1,143 @@
+From 1cea6c705267de6a3ac934393c92118e43b80288 Mon Sep 17 00:00:00 2001
+From: ItsDeidara <itsdeidara@users.noreply.github.com>
+Date: Mon, 9 Nov 2026 11:13:19 -0500
+Subject: [PATCH] host: the eleven symbols Android needs, and a 44 MB linked
+ image
+
+android_imports.c supplies the three groups the link was missing: libc names the script aliases
+but never defines (sin/cos/fmod via dlopen so they cannot recurse, memmove and sprintf written
+out), the five Dolphin PSVEC routines the SDK ships as PowerPC asm, and a logging stub for
+fn_800A1E54 whose source is outside the compiled set.
+
+With those, the whole game links: build/libsms_port.so, 45,606,416 bytes, ELF32 ARM, exporting
+SDL_main, main and JNI_OnLoad. Pushing it to the Thor and running it in the app's context shows
+Android refuses it: 'only support position-independent executables (-fPIE)'.
+---
+ host/android_imports.c | 115 +++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 115 insertions(+)
+ create mode 100644 host/android_imports.c
+
+diff --git a/host/android_imports.c b/host/android_imports.c
+new file mode 100644
+index 0000000..eecfa5d
+--- /dev/null
++++ b/host/android_imports.c
+@@ -0,0 +1,115 @@
++/* The eleven symbols the Android link needs that no game object defines.
++ *
++ * They fall in three groups, and each needs a different kind of honesty:
++ *
++ *  1. libc: sin, cos, fmod, memmove, sprintf. syms_main.json lists these as game imports, so the
++ *     generated script aliases call sites to them (`sin__c1420 = sin;`) but never defines them —
++ *     desktop libc always filled that gap. Bionic exports them *versioned* (`sin@@LIBC`), so a plain
++ *     `sin` never binds. Defining them here makes the alias resolve. They must NOT call themselves,
++ *     so sin/cos/fmod go through dlopen("libm.so") + dlsym, which reaches bionic's implementation
++ *     rather than this file's.
++ *
++ *  2. Dolphin SDK math: PSVECAdd/Subtract/Scale/DotProduct/Distance. Declared in
++ *     dolphin/mtx.h and called by host/mtx.c, but the SDK ships them as PowerPC assembly, so the
++ *     port has to provide C equivalents. These are plain vector operations — no approximation.
++ *
++ *  3. fn_800A1E54: a game function whose source is outside the compiled unit set. It is stubbed and
++ *     LOGS, returning 0, rather than silently pretending to work. Anything that depends on its real
++ *     behaviour is unfinished, and the log says so.
++ */
++#if defined(__ANDROID__)
++#include "colo.h"
++#include <android/log.h>
++#include <dlfcn.h>
++#include <stdarg.h>
++#include <stdio.h>
++#include <string.h>
++
++#define TAG "Colosseum"
++
++static void* libm_sym(const char* name)
++{
++    static void* handle;
++    if (!handle) handle = dlopen("libm.so", RTLD_NOW | RTLD_LOCAL);
++    return handle ? dlsym(handle, name) : NULL;
++}
++
++/* ---- 1. libc names the script aliases but never defines ------------------------------------- */
++
++double sin(double x)
++{
++    static double (*real)(double);
++    if (!real) real = (double (*)(double))libm_sym("sin");
++    return real ? real(x) : 0.0;
++}
++
++double cos(double x)
++{
++    static double (*real)(double);
++    if (!real) real = (double (*)(double))libm_sym("cos");
++    return real ? real(x) : 0.0;
++}
++
++double fmod(double x, double y)
++{
++    static double (*real)(double, double);
++    if (!real) real = (double (*)(double, double))libm_sym("fmod");
++    return real ? real(x, y) : 0.0;
++}
++
++/* Forward and backward overlap both have to work, and the compiler is free to turn a call to
++ * memmove into a call to memmove, so this is written out rather than delegated. */
++void* memmove(void* dst, const void* src, size_t n)
++{
++    unsigned char* d = (unsigned char*)dst;
++    const unsigned char* s = (const unsigned char*)src;
++    if (d == s || n == 0) return dst;
++    if (d < s || d >= s + n) {
++        for (size_t i = 0; i < n; i++) d[i] = s[i];
++    } else {
++        for (size_t i = n; i > 0; i--) d[i - 1] = s[i - 1];
++    }
++    return dst;
++}
++
++int sprintf(char* out, const char* fmt, ...)
++{
++    va_list ap;
++    va_start(ap, fmt);
++    int n = vsnprintf(out, 0x7fffffff, fmt, ap);
++    va_end(ap);
++    return n;
++}
++
++/* ---- 2. Dolphin SDK vector math (PowerPC assembly in the SDK) -------------------------------- */
++
++typedef struct { f32 x, y, z; } PVec;
++
++void PSVECAdd(PVec* a, PVec* b, PVec* c) { c->x = a->x + b->x; c->y = a->y + b->y; c->z = a->z + b->z; }
++void PSVECSubtract(PVec* a, PVec* b, PVec* c) { c->x = a->x - b->x; c->y = a->y - b->y; c->z = a->z - b->z; }
++void PSVECScale(PVec* src, PVec* dst, f32 scale) { dst->x = src->x * scale; dst->y = src->y * scale; dst->z = src->z * scale; }
++
++f32 PSVECDotProduct(PVec* a, PVec* b) { return a->x * b->x + a->y * b->y + a->z * b->z; }
++
++f32 PSVECDistance(PVec* a, PVec* b)
++{
++    f32 dx = a->x - b->x, dy = a->y - b->y, dz = a->z - b->z;
++    static float (*sqrtf_real)(float);
++    if (!sqrtf_real) sqrtf_real = (float (*)(float))libm_sym("sqrtf");
++    f32 sum = dx * dx + dy * dy + dz * dz;
++    return sqrtf_real ? sqrtf_real(sum) : sum;
++}
++
++/* ---- 3. a game function outside the compiled set -------------------------------------------- */
++
++void fn_800A1E54(void* a, u32 v)
++{
++    static int told;
++    if (!told) {
++        told = 1;
++        __android_log_print(ANDROID_LOG_WARN, TAG,
++                            "fn_800A1E54 is a stub on Android (a=%p v=%u): its source is outside the "
++                            "compiled unit set, so anything that depends on it is unfinished", a, v);
++    }
++}
++#endif
+-- 
+2.55.0
+

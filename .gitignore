@@ -1,0 +1,34 @@
+# Android
+*.iml
+.gradle/
+local.properties
+.idea/
+.DS_Store
+build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.keystore
+
+# Node (web build)
+node_modules/
+web/dist/
+web/.cache/
+
+# Test output
+test-results/
+docs/screenshots/*.tmp/
+*.log
+
+# Stand-in emulator (tools/fake-emulator) build output
+tools/fake-emulator/build/
+tools/fake-emulator/app/build/
+tools/fake-emulator/.gradle/
+tools/fake-emulator/local.properties
+tools/fake-emulator/gradlew
+tools/fake-emulator/gradle/
+
+# The game core is built from the native port, not stored in the repo.
+app/src/main/jniLibs/*/*.so

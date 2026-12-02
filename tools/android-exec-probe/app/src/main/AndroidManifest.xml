@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+      extractNativeLibs is deliberately true: one experiment maps a library out of the app's native
+      library directory, so the libraries have to exist as files on disk rather than only inside the
+      APK. This is also the packaging the game port would need.
+    -->
+    <application
+        android:label="Exec probe"
+        android:extractNativeLibs="true"
+        android:hasCode="true">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="Exec probe">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

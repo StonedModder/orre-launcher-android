@@ -1,0 +1,1032 @@
+From 6bbfca7aa8eaf4bbcc6a8716a53cbe7faa1826be Mon Sep 17 00:00:00 2001
+From: ItsDeidara <itsdeidara@users.noreply.github.com>
+Date: Mon, 9 Nov 2026 11:41:07 -0500
+Subject: [PATCH] renderer: run sms_gx on GLES 3, and say what that costs
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The renderer targets desktop GL 3.3, which Android does not have. This commits the adaptations that
+were sitting uncommitted, so the state is reproducible:
+
+- gx_platform.cpp: the headless EGL context binds EGL_OPENGL_ES_API and asks for an ES3 context;
+  Android refuses EGL_OPENGL_API outright.
+- gl_loader.cpp: entry points GLES 3 simply does not have are filled with local shims that do the
+  closest available thing and log once what is lost, so call sites need no Android branches.
+- gx_glcache.h: colour logic op, depth clamp and clip distances are tracked but never sent — they
+  would only put GL_INVALID_ENUM in the error queue.
+- gx_shader.cpp: GX lines are drawn with a geometry shader, which GLES 3 lacks (EXT_geometry_shader
+  arrives in ES 3.2), so line overlays draw nothing. Marked TODO rather than hidden.
+- gx_trace.cpp: bionic has no execinfo.h; backtraces use the unwinder and print module-free
+  addresses.
+- vk/glvk_impl.h: the Vulkan backend emulates GL entry points, so it needs GL's types and constants,
+  not an implementation — it takes the same compatibility header.
+- host/gsthread.c: Android has no makecontext/swapcontext, so it uses the hand-written context
+  switch, ctx_armv7.c on 32-bit ARM.
+
+ext/SDL2 (81 MB vendor checkout) is ignored; the scripts that fetch and generate are kept.
+---
+ .gitignore                            |   2 +
+ ext/sms_gx/ANDROID-GLES3.md           | 152 ++++++++++++++++++++++
+ ext/sms_gx/CMakeLists.txt             |  68 ++++++++++
+ ext/sms_gx/src/gl_funcs.h             |  10 ++
+ ext/sms_gx/src/gl_gles3_compat.h      | 128 +++++++++++++++++++
+ ext/sms_gx/src/gl_gles3_typedefs.h    |  40 ++++++
+ ext/sms_gx/src/gl_loader.cpp          |  85 ++++++++++++-
+ ext/sms_gx/src/gx_glcache.h           |   9 ++
+ ext/sms_gx/src/gx_platform.cpp        |  25 +++-
+ ext/sms_gx/src/gx_shader.cpp          |  12 ++
+ ext/sms_gx/src/gx_trace.cpp           |  43 +++++++
+ ext/sms_gx/src/vk/glvk_impl.h         |   7 ++
+ ext/sms_gx/tools/fetch-sdl2.sh        |  41 ++++++
+ ext/sms_gx/tools/gen_gles_typedefs.py | 175 ++++++++++++++++++++++++++
+ host/gsthread.c                       |  11 +-
+ 15 files changed, 801 insertions(+), 7 deletions(-)
+ create mode 100644 ext/sms_gx/ANDROID-GLES3.md
+ create mode 100644 ext/sms_gx/src/gl_gles3_compat.h
+ create mode 100644 ext/sms_gx/src/gl_gles3_typedefs.h
+ create mode 100755 ext/sms_gx/tools/fetch-sdl2.sh
+ create mode 100644 ext/sms_gx/tools/gen_gles_typedefs.py
+
+diff --git a/.gitignore b/.gitignore
+index eb861df..f8fc3ea 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -6,3 +6,5 @@ __pycache__/
+ *.iso
+ *.zip
+ .ci-deps/
++ext/SDL2/
++ext/sms_gx/tools/__pycache__/
+diff --git a/ext/sms_gx/ANDROID-GLES3.md b/ext/sms_gx/ANDROID-GLES3.md
+new file mode 100644
+index 0000000..9470a69
+--- /dev/null
++++ b/ext/sms_gx/ANDROID-GLES3.md
+@@ -0,0 +1,152 @@
++# sms_gx on arm64 Android (GLES3): build status
++
++Milestone: `ext/sms_gx` **configures and compiles** for `arm64-v8a` with the NDK.
++Nothing runs yet, and the GLSL has not been ported — this file records what the
++build change does, what Android now does for each desktop-only GL call, and what
++the shaders still need.
++
++## Build
++
++    NDK=/home/deck/android/sdk/ndk/26.3.11579264
++    cmake -G Ninja -S ext/sms_gx -B /tmp/smsgx-android \
++      -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
++      -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 \
++      -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSMS_GX_BUILD_TESTS=OFF -DSMS_GX_VULKAN=OFF
++    ninja -C /tmp/smsgx-android -j4      # 27/27, exit 0
++
++Desktop is unchanged: the same cmake without the toolchain file configures and
++compiles (all objects) as before. Almost every Android change is behind
++`__ANDROID__`, which the NDK toolchain defines (one exception:
++`GXPC_GameInputBlocked` now builds without SDL2, which was already broken). The
++one `ANDROID` branch in `CMakeLists.txt` is the SDL2 source build below, and it
++never runs off Android.
++
++## SDL2 window support on Android
++
++Android ships no SDL2, so the configure above used to print "SDL2 not found -
++no window support" and compile the window layer (SDL_CreateWindow,
++SDL_Vulkan_CreateSurface on the `ANativeWindow` the Java side hands in, the
++menus and overlays) out. `CMakeLists.txt` now builds SDL2 from source when
++`ANDROID` and `SMS_GX_SDL2_BUNDLED` (default ON on Android only, so a desktop
++configure is untouched and never builds SDL2 in this tree).
++
++Source: **SDL2 `release-2.32.10`**, sha256
++`03f9d7c191a837525c9cda6406af2f2e48be02b5e7eb03d949cc9f1e9ca41c8b`
++(`https://github.com/libsdl-org/SDL/archive/refs/tags/release-2.32.10.tar.gz`).
++That is the newest 2.3x tag and the one that builds unmodified with NDK r29
++(clang 21); 2.30.x predates NDK 29's compiler.
++
++Obtained one of three ways, in this order:
++
++1. `ext/SDL2/` — `ext/sms_gx/tools/fetch-sdl2.sh` vendors the tarball there
++   (offline builds; gitignored, so it stays out of patches).
++2. `-DSMS_GX_SDL2_DIR=/path/to/SDL` — any SDL source tree.
++3. Otherwise the configure downloads the pinned tarball into
++   `<build>/_sdl2deps/` with `file(DOWNLOAD ... EXPECTED_HASH SHA256=...)`
++   (three tries, as the Vulkan deps do) and unpacks it; a local tarball can be
++   handed in with `-DSMS_GX_SDL2_ARCHIVE=/path/SDL2-2.32.10.tar.gz`.
++
++It is built static (`SDL_SHARED=OFF`, `SDL_STATIC=ON`, tests off) as an
++`EXCLUDE_FROM_ALL` subproject, so `libsms_gx.a` has no SDL2 runtime dependency
++of its own; the Android app links `libSDL2.a` plus the platform libs SDL2 asks
++for (log, android, GLESv2, OpenSLES, dl, m) and carries `SDLActivity` from
++SDL2's `android-project`. With it, configure prints "SDL2 window support" and
++`gx_platform.cpp` compiles with `SMS_GX_HAVE_SDL2=1`.
++
++## How the GL loader is bridged
++
++* `src/gl_funcs.h` includes `src/gl_gles3_compat.h` under `__ANDROID__`
++  instead of `<GL/glcorearb.h>`; the X-macro table itself is identical on
++  every platform.
++* `src/gl_gles3_typedefs.h` is **generated** by
++  `tools/gen_gles_typedefs.py` from that same X-macro table, so the typedefs
++  cannot drift from the list. The script takes each missing `PFNGL*PROC`
++  signature from the GLES header that declares the entry point (`gl32.h` for
++  `glDrawElementsBaseVertex`); the handful of entry points GLES has no
++  prototype for at all are in the script's `FALLBACK` table, marked as such in
++  the generated file. Re-run after editing `SMS_GX_GL_FUNCS`.
++* `src/gl_loader.cpp` fills the rest with shims under `__ANDROID__`, so every
++  call site in the renderer compiles unchanged.
++
++## Shims: what each desktop-only call does on Android
++
++| GL entry point / token | GLES3 | Android behaviour |
++| --- | --- | --- |
++| `glClearDepth(GLdouble)` | none (`glClearDepthf` only) | shim: `glClearDepthf((GLfloat)d)` — same 0..1 range, float precision |
++| `glDepthRange(GLdouble,GLdouble)` | none (`glDepthRangef` only) | shim: `glDepthRangef` |
++| `glPointSize(GLfloat)` | none (points are `gl_PointSize`) | **stub**: no-op, logs once. Points draw `gl_PointSize` (1.0) wide, so GX point size is lost |
++| `glLogicOp(GLenum)` | no colour logic op | **stub**: no-op, logs once. The GX logic-op render mode draws with blending off, i.e. as a plain copy |
++| `glBindFragDataLocation` | sole output is location 0 | no-op (correct for colour 0); logs once if a higher index is asked for |
++| `glEnable(GL_COLOR_LOGIC_OP)`, `GL_CLIP_DISTANCE0/1`, `GL_DEPTH_CLAMP` | not core in GLES3 | dropped in `glcCap()` (state tracked, never sent, so no `GL_INVALID_ENUM`): no GX logic ops, no GX near/far clip planes (depth test clips instead), no depth clamp |
++| `glDrawElementsBaseVertex` | GLES 3.2 / `EXT`/`OES_draw_elements_base_vertex` | real: the loader tries the core name, then `...EXT`, then `...OES`. On a GLES 3.0 driver with none of them, `load()` fails and names the entry point |
++| `glMultiDrawElementsBaseVertex` | none in any GLES header | **real emulation**: loops `glDrawElementsBaseVertex` per draw — same picture, more calls |
++| `GL_GEOMETRY_SHADER` (GX lines) | GLES3 has no geometry stage | constant defined; the line program cannot link, so GX line draws render nothing (logged once) |
++| `glSamplerParameterf(GL_TEXTURE_LOD_BIAS)` | no LOD bias in GLES3 | constant defined, call kept; ES rejects it, so the GX LOD bias and the internal-resolution compensation are lost (textures alias more) |
++| `GL_SAMPLES_PASSED` | `GL_ANY_SAMPLES_PASSED` (boolean) | mapped to `GL_ANY_SAMPLES_PASSED`: occlusion queries work, but each reports 0/1 instead of a sample count, so the EFB-access metric is coarser |
++| `GL_BGRA` | `GL_BGRA_EXT` (`EXT_texture_format_BGRA8888`) | same value (0x80E1) defined |
++| `GL_MAP_PERSISTENT_BIT`, `GL_MAP_COHERENT_BIT`, `glBufferStorage` | ES 3.1 / `EXT_buffer_storage` | constants defined; `glBufferStorage` stays in the optional list, so the persistent-map path is used only where the driver has it |
++| `GLdouble` | not in GLES | `typedef double GLdouble` in the compat header (the loader table keeps the desktop signatures) |
++| EGL context | Android EGL is GLES-only | headless path uses `EGL_OPENGL_ES_API`, `EGL_OPENGL_ES3_BIT_KHR`, `EGL_CONTEXT_CLIENT_VERSION` 3 instead of `EGL_OPENGL_API` + 3.3 core |
++| `<execinfo.h>` (`SMS_GX_TRACE_BT`) | bionic has none | `_Unwind_Backtrace`; stacks print as addresses (resolve with `llvm-symbolizer`), not symbol names |
++
++## Shader sources: 19, none compile under GLES3 as written
++
++18 `#version 330 core` literals make 19 GLSL sources (the line VS reuses
++`kVsHeader`). Every one needs `#version 300 es`, and the 11 fragment shaders
++also need an explicit `precision` statement (ESSL 3.00 has no default float
++precision in fragment shaders).
++
++| # | shader | file:line | why it fails on GLES3 |
++| --- | --- | --- | --- |
++| 1 | GX main VS | gx_shader.cpp:106 (`kVsHeader` + `genVS`) | `#version 330 core`; writes `gl_ClipDistance[0/1]` (no clip distances in GLES3) |
++| 2 | GX main FS | gx_shader.cpp:285 (`kFsHeader` + `genFS`) | `#version`; no `precision`; with early-Z enabled it injects `#extension GL_ARB_shader_image_load_store` and `layout(early_fragment_tests) in` (ES 3.1+) |
++| 3 | GX line VS | gx_shader.cpp:106 + `genLineVS` (1057) | same as 1 (`gl_ClipDistance`) |
++| 4 | GX line GS | gx_shader.cpp:1069 (`genLineGS`) | geometry shader stage — no GS in GLES3; `layout(lines) in`, `gl_in[]`, `gl_ClipDistance`, `EmitVertex()` |
++| 5 | copy VS | gx_render.cpp:446 | `#version` |
++| 6 | copy FS | gx_render.cpp:455 | `#version`, no `precision` |
++| 7 | EFB encode FS | gx_render.cpp:525 | `#version`, no `precision` |
++| 8 | post VS | gx_render.cpp:623 | `#version` |
++| 9 | FXAA FS | gx_render.cpp:632 | `#version`, no `precision` |
++| 10 | scale FS | gx_render.cpp:658 | `#version`, no `precision` |
++| 11 | EASU FS | gx_render.cpp:734 | `#version`, no `precision` |
++| 12 | RCAS FS | gx_render.cpp:816 | `#version`, no `precision` |
++| 13 | NIS FS | gx_render.cpp:854 | `#version`, no `precision` |
++| 14 | overlay VS | gx_render.cpp:3829 | `#version` |
++| 15 | overlay FS | gx_render.cpp:3839 | `#version`, no `precision` |
++| 16 | mod-layer VS | gx_mod_layer.cpp:60 | `#version` (`layout(location=N)` on inputs is fine in ES 3.0) |
++| 17 | mod-layer FS | gx_mod_layer.cpp:73 | `#version`, no `precision` |
++| 18 | hires probe VS | gx_hires.cpp:1613 | `#version` |
++| 19 | hires probe FS | gx_hires.cpp:1614 | `#version`, no `precision` |
++
++Not blockers: `layout(location=N)` on vertex inputs and fragment outputs,
++`layout(std140)` uniform blocks, `uvec4`/integer ops, `textureLod`,
++`texelFetch`, `textureSize`, `gl_VertexID`, `round()`, and the sampler-array
++indices (all generated as compile-time constants).
++
++## TODO (next milestone)
++
++1. Shaders: `#version 330 core` → `#version 300 es`; add `precision highp float;`
++   (and `sampler2D`) to the 11 fragment shaders. That is 19 sites, one shared
++   header each for the GX pair.
++2. `gl_ClipDistance` (GX main VS, line VS, line GS) — either
++   `EXT_clip_cull_distance` where present or fold GX's near/far clip into the
++   projection/depth test. Until then GX clipping is not applied and `glcCap`
++   never enables clip planes.
++3. GX lines: replace the geometry shader (`genLineGS`) with CPU-side quad
++   expansion or `EXT_geometry_shader` on ES 3.2; today line draws are blank.
++4. `layout(early_fragment_tests) in` + `GL_ARB_shader_image_load_store`
++   (`genFS`, earlyZ) — needs ES 3.1 or drop early-Z.
++5. `glPointSize` — set `gl_PointSize` in the GX vertex shader from the point
++   size uniform (BP_LPSIZE) so GX points are not 1 pixel.
++6. Logic ops (`glLogicOp` + `GL_COLOR_LOGIC_OP`) — emulate the 16 GX ops in the
++   fragment shader, or accept copy-mode rendering.
++7. LOD bias (`GL_TEXTURE_LOD_BIAS`) — compensate in the shader
++   (`textureGrad`/`textureLod` offset) or accept the aliasing.
++8. `glDrawElementsBaseVertex` on GLES 3.0-only drivers — a draw path that does
++   not need base-vertex draws (today `load()` refuses to start without it).
++9. Runtime: `load()` warns for entry points a GLES 3.0 driver lacks; check the
++   version string handling in `gx_render.cpp` (~1412) and the program-binary
++   cache (`glGetProgramBinary` formats differ per driver) when the first frame
++   is attempted.
++10. Occlusion-query metric uses `GL_ANY_SAMPLES_PASSED` (0/1 instead of a
++    sample count): make the metric boolean-aware if it should stay meaningful.
+diff --git a/ext/sms_gx/CMakeLists.txt b/ext/sms_gx/CMakeLists.txt
+index 0c31d29..52df150 100644
+--- a/ext/sms_gx/CMakeLists.txt
++++ b/ext/sms_gx/CMakeLists.txt
+@@ -99,6 +99,74 @@ if(APPLE)
+     set(SMS_SDL2_FRAMEWORK_DIR "${_sms_sdl2_fw_dir}" PARENT_SCOPE)
+   endif()
+ endif()
++# Android has no system SDL2, and without one the window layer (SDL_CreateWindow,
++# SDL_Vulkan_CreateSurface on the ANativeWindow the Java side hands in) is compiled
++# out. Build SDL2 from source there: from ext/SDL2 when it has been vendored
++# (tools/fetch-sdl2.sh), otherwise from the pinned tarball fetched once into the
++# build tree. Gated on ANDROID, so a desktop configure keeps using the host's SDL2
++# and never builds one in this tree.
++set(SMS_GX_SDL2_TAG "release-2.32.10")
++set(SMS_GX_SDL2_SHA256 "03f9d7c191a837525c9cda6406af2f2e48be02b5e7eb03d949cc9f1e9ca41c8b")
++set(SMS_GX_SDL2_URL "https://github.com/libsdl-org/SDL/archive/refs/tags/${SMS_GX_SDL2_TAG}.tar.gz")
++set(_sms_sdl2_default OFF)
++if(ANDROID)
++  set(_sms_sdl2_default ON)
++endif()
++option(SMS_GX_SDL2_BUNDLED "Build SDL2 from source (Android only)" ${_sms_sdl2_default})
++set(SMS_GX_SDL2_DIR "" CACHE PATH "Vendored SDL2 source tree (offline Android builds)")
++set(SMS_GX_SDL2_ARCHIVE "" CACHE FILEPATH "SDL2 release tarball (offline Android builds)")
++if(ANDROID AND SMS_GX_SDL2_BUNDLED AND NOT TARGET SDL2::SDL2)
++  set(_sdl2_src "")
++  foreach(_cand "${SMS_GX_SDL2_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../SDL2")
++    if(_cand AND EXISTS "${_cand}/CMakeLists.txt" AND EXISTS "${_cand}/include/SDL.h")
++      set(_sdl2_src "${_cand}")
++      message(STATUS "sms_gx: using vendored SDL2 at ${_cand}")
++      break()
++    endif()
++  endforeach()
++  if(NOT _sdl2_src)
++    set(_sdl2_tar "${CMAKE_BINARY_DIR}/_sdl2deps/SDL2-${SMS_GX_SDL2_TAG}.tar.gz")
++    if(SMS_GX_SDL2_ARCHIVE AND EXISTS "${SMS_GX_SDL2_ARCHIVE}")
++      set(_sdl2_tar "${SMS_GX_SDL2_ARCHIVE}")
++    else()
++      file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/_sdl2deps")
++      foreach(_try RANGE 1 3)
++        file(DOWNLOAD ${SMS_GX_SDL2_URL} ${_sdl2_tar} EXPECTED_HASH SHA256=${SMS_GX_SDL2_SHA256}
++             STATUS _status TIMEOUT 180 INACTIVITY_TIMEOUT 30)
++        list(GET _status 0 _code)
++        if(_code EQUAL 0)
++          break()
++        endif()
++        file(REMOVE ${_sdl2_tar})
++        message(STATUS "sms_gx: could not download ${SMS_GX_SDL2_URL} (${_status}), try ${_try} of 3")
++      endforeach()
++    endif()
++    if(EXISTS "${_sdl2_tar}")
++      set(_sdl2_root "${CMAKE_BINARY_DIR}/_sdl2deps/${SMS_GX_SDL2_TAG}")
++      if(NOT EXISTS "${_sdl2_root}/CMakeLists.txt")
++        file(REMOVE_RECURSE "${_sdl2_root}")
++        file(ARCHIVE_EXTRACT INPUT "${_sdl2_tar}" DESTINATION "${_sdl2_root}")
++      endif()
++      file(GLOB _sdl2_top LIST_DIRECTORIES true "${_sdl2_root}/*")
++      foreach(_cand ${_sdl2_top})
++        if(EXISTS "${_cand}/CMakeLists.txt" AND EXISTS "${_cand}/include/SDL.h")
++          set(_sdl2_src "${_cand}")
++        endif()
++      endforeach()
++    endif()
++  endif()
++  if(_sdl2_src)
++    set(SDL_SHARED OFF CACHE BOOL "" FORCE)
++    set(SDL_STATIC ON CACHE BOOL "" FORCE)
++    set(SDL_TEST OFF CACHE BOOL "" FORCE)
++    set(SDL_TESTS OFF CACHE BOOL "" FORCE)
++    set(SDL2_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
++    add_subdirectory(${_sdl2_src} ${CMAKE_BINARY_DIR}/_sdl2-build EXCLUDE_FROM_ALL)
++    message(STATUS "sms_gx: SDL2 ${SMS_GX_SDL2_TAG} built from source for Android")
++  else()
++    message(WARNING "sms_gx: SDL2 could not be had; building without window support")
++  endif()
++endif()
+ if(NOT TARGET SDL2::SDL2)
+   find_package(SDL2 CONFIG QUIET)
+ endif()
+diff --git a/ext/sms_gx/src/gl_funcs.h b/ext/sms_gx/src/gl_funcs.h
+index 77b8f76..1568a27 100644
+--- a/ext/sms_gx/src/gl_funcs.h
++++ b/ext/sms_gx/src/gl_funcs.h
+@@ -4,7 +4,17 @@
+ #ifndef SMS_GX_GL_FUNCS_H
+ #define SMS_GX_GL_FUNCS_H
+ 
++#if defined(__ANDROID__)
++// GLES3: no GL/glcorearb.h. <GLES3/gl3.h>, the PFNGL*PROC typedefs it lacks
++// (gl_gles3_typedefs.h, generated by tools/gen_gles_typedefs.py) and the
++// compat constants/shim declarations for the desktop calls GLES3 has no
++// counterpart for live in gl_gles3_compat.h. The X-macro lists below are the
++// same on every platform: entries GLES3 does not have are filled by the shims
++// in gl_loader.cpp instead of by the driver.
++#include "gl_gles3_compat.h"
++#else
+ #include <GL/glcorearb.h>
++#endif
+ 
+ #define SMS_GX_GL_FUNCS(X)                                                         \
+     X(PFNGLGETERRORPROC, glGetError) X(PFNGLGETSTRINGPROC, glGetString)             \
+diff --git a/ext/sms_gx/src/gl_gles3_compat.h b/ext/sms_gx/src/gl_gles3_compat.h
+new file mode 100644
+index 0000000..ae740ab
+--- /dev/null
++++ b/ext/sms_gx/src/gl_gles3_compat.h
+@@ -0,0 +1,128 @@
++// Android / GLES3 compatibility for the desktop-GL subset sms_gx draws with.
++//
++// Included by gl_funcs.h in place of <GL/glcorearb.h> on Android. It brings in
++// <GLES3/gl3.h>, the PFNGL*PROC typedefs gl_funcs.h's loader table needs
++// (gl_gles3_typedefs.h, generated by tools/gen_gles_typedefs.py), the GL
++// constants GLES3 has no name for, and the shims gl_loader.cpp installs for
++// desktop entry points GLES3 does not have at all.
++//
++// Every constant here is the desktop value unless noted; where a value differs
++// or a feature is missing, the comment says what Android does instead. The
++// shims live in gl_loader.cpp next to the loader table; each logs once, the
++// first time it is used, so a run says which features it lost.
++#ifndef SMS_GX_GL_GLES3_COMPAT_H
++#define SMS_GX_GL_GLES3_COMPAT_H
++
++#if !defined(__ANDROID__)
++#error "gl_gles3_compat.h belongs to the Android (GLES3) build"
++#endif
++
++#include <GLES3/gl3.h>
++
++// GLES dropped the double-precision entry points, so <GLES3/gl3.h> has no
++// GLdouble. gl_funcs.h's table keeps the desktop signatures (glClearDepth,
++// glDepthRange) and the shims below follow them, so the type exists here.
++typedef double GLdouble;
++
++#include "gl_gles3_typedefs.h"
++
++// ---- constants GLES3 does not define -------------------------------------
++
++// Clip distances: GLES3 (through 3.2) has no user clip planes at all; the
++// values are desktop's, and glcCap() (gx_glcache.h) drops the enables so the
++// error queue stays clean. GX's near/far clip is then not applied: draws rely
++// on the depth test instead (TODO: EXT_clip_cull_distance or a shader clip).
++#define GL_CLIP_DISTANCE0 0x3000
++#define GL_CLIP_DISTANCE1 0x3001
++
++// Colour logic op: GLES3 has neither GL_COLOR_LOGIC_OP nor glLogicOp. The
++// enable is dropped (glcCap) and glLogicOp is a no-op shim: the GX
++// logic-op render mode draws with blending off, i.e. as a plain copy.
++#define GL_COLOR_LOGIC_OP 0x0BF2
++#define GL_CLEAR 0x1500
++#define GL_AND 0x1501
++#define GL_AND_REVERSE 0x1502
++#define GL_COPY 0x1503
++#define GL_AND_INVERTED 0x1504
++#define GL_NOOP 0x1505
++#define GL_XOR 0x1506
++#define GL_OR 0x1507
++#define GL_NOR 0x1508
++#define GL_EQUIV 0x1509
++#define GL_OR_REVERSE 0x150B
++#define GL_COPY_INVERTED 0x150C
++#define GL_OR_INVERTED 0x150D
++#define GL_NAND 0x150E
++#define GL_SET 0x150F
++
++// Depth clamp: core in GL 3.2, never core in GLES (EXT_depth_clamp). The
++// enable is dropped (glcCap): with GX clipping off, geometry crossing the near
++// plane is clipped by the depth test instead of clamped flat (TODO).
++#define GL_DEPTH_CLAMP 0x864F
++
++// Geometry shaders (GL 3.2): GLES3 has none (EXT_geometry_shader is ES 3.2
++// only). The back-face line program (gx_shader.cpp) cannot be linked on
++// Android; gx_shader.cpp logs that and draws no lines (TODO).
++#define GL_GEOMETRY_SHADER 0x8DD9
++
++// LOD bias: a sampler parameter in desktop GL, absent from GLES3. Kept so the
++// call compiles; GLES rejects it with GL_INVALID_ENUM, and the bias the GX
++// texture modes ask for (and the one that compensates the internal
++// resolution) is lost, so textures can alias more than on desktop (TODO:
++// compensate in the shader).
++#define GL_TEXTURE_LOD_BIAS 0x8501
++
++// Occlusion queries: GLES3 counts with GL_ANY_SAMPLES_PASSED (a boolean), not
++// desktop's GL_SAMPLES_PASSED (a sample count). Mapped so the EFB-access
++// metric (gx_render.cpp pixMetric*) keeps working; each query then reports 0
++// or 1 instead of a count, so the metric is coarser on Android.
++#define GL_SAMPLES_PASSED GL_ANY_SAMPLES_PASSED
++
++// BGRA pixel format: not core in GLES3, EXT_texture_format_BGRA8888's
++// GL_BGRA_EXT has the same value. Needed for uploads from the game's RGBA
++// textures' byte order (gl_loader.cpp's uploadBytes) and glReadPixels.
++#define GL_BGRA 0x80E1
++
++// Immutable buffer storage flags (GL 4.4 / EXT_buffer_storage); the entry
++// point itself is optional (glBufferStorage is null unless the driver has it).
++#ifndef GL_MAP_PERSISTENT_BIT
++#define GL_MAP_PERSISTENT_BIT 0x0040
++#endif
++#ifndef GL_MAP_COHERENT_BIT
++#define GL_MAP_COHERENT_BIT 0x0080
++#endif
++
++// ---- shims for entry points GLES3 does not have ---------------------------
++// Installed by gl_loader.cpp (load()), so gx_glClearDepth and friends are
++// never null and every call site keeps compiling unchanged. gl_funcs.h's
++// comment on the shim table says what each does.
++void smsGxGles3ClearDepth(GLdouble depth);
++void smsGxGles3DepthRange(GLdouble n, GLdouble f);
++void smsGxGles3PointSize(GLfloat size);
++void smsGxGles3LogicOp(GLenum opcode);
++void smsGxGles3BindFragDataLocation(GLuint program, GLuint color, const GLchar* name);
++
++// The Vulkan backend's emulation of the GL entry points spells its signatures the desktop way
++// ("extern "C" const GLubyte* APIENTRY glGetString(...)"). <GLES3/gl3.h> defines neither macro, and
++// without them the parser reads them as the names of variables. They mean the same nothing here as
++// they do in glcorearb.h, where both expand away.
++#ifndef APIENTRY
++#define APIENTRY
++#endif
++#ifndef GLAPI
++#define GLAPI extern
++#endif
++#ifndef APIENTRYP
++#define APIENTRYP APIENTRY *
++#endif
++
++// Constants GLES3 has no name for but the Vulkan backend's emulation still passes around: it maps
++// them to sampler/framebuffer state itself, so the GL value is a key, not something the driver reads.
++#ifndef GL_DEPTH_COMPONENT32
++#define GL_DEPTH_COMPONENT32 0x81A7
++#endif
++#ifndef GL_CLAMP_TO_BORDER
++#define GL_CLAMP_TO_BORDER 0x812D
++#endif
++
++#endif  // SMS_GX_GL_GLES3_COMPAT_H
+diff --git a/ext/sms_gx/src/gl_gles3_typedefs.h b/ext/sms_gx/src/gl_gles3_typedefs.h
+new file mode 100644
+index 0000000..fa81e29
+--- /dev/null
++++ b/ext/sms_gx/src/gl_gles3_typedefs.h
+@@ -0,0 +1,40 @@
++// Generated by tools/gen_gles_typedefs.py from src/gl_funcs.h; do not edit.
++//
++// The PFNGL*PROC typedefs Android's <GLES3/gl3.h> lacks for the entry
++// points gl_funcs.h's loader table names. A typedef counts as needed
++// when the FIRST header below (the one the build includes) has no
++// such typedef; its signature comes from whichever header declares
++// the entry point:
++//   GLES3/gl3.h
++//   GLES3/gl32.h
++//
++// 'no GLES entry point' marks a desktop-only call: GLES has no
++// prototype to take, so the desktop signature is kept and
++// gl_loader.cpp installs a shim for it under __ANDROID__.
++#ifndef SMS_GX_GL_GLES3_TYPEDEFS_H
++#define SMS_GX_GL_GLES3_TYPEDEFS_H
++
++#if !defined(__ANDROID__)
++#error "gl_gles3_typedefs.h belongs to the Android (GLES3) build"
++#endif
++
++// PFNGLLOGICOPPROC (no GLES entry point)
++typedef void (GL_APIENTRYP PFNGLLOGICOPPROC) (GLenum opcode);
++// PFNGLCLEARDEPTHPROC (no GLES entry point)
++typedef void (GL_APIENTRYP PFNGLCLEARDEPTHPROC) (GLdouble depth);
++// PFNGLDEPTHRANGEPROC (no GLES entry point)
++typedef void (GL_APIENTRYP PFNGLDEPTHRANGEPROC) (GLdouble n, GLdouble f);
++// PFNGLPOINTSIZEPROC (no GLES entry point)
++typedef void (GL_APIENTRYP PFNGLPOINTSIZEPROC) (GLfloat size);
++// PFNGLBINDFRAGDATALOCATIONPROC (no GLES entry point)
++typedef void (GL_APIENTRYP PFNGLBINDFRAGDATALOCATIONPROC) (GLuint program, GLuint color, const GLchar *name);
++// PFNGLDRAWELEMENTSBASEVERTEXPROC (prototype from gl32.h)
++typedef void (GL_APIENTRYP PFNGLDRAWELEMENTSBASEVERTEXPROC) (GLenum mode, GLsizei count, GLenum type, const void *indices, GLint basevertex);
++// PFNGLMULTIDRAWELEMENTSBASEVERTEXPROC (no GLES entry point)
++typedef void (GL_APIENTRYP PFNGLMULTIDRAWELEMENTSBASEVERTEXPROC) (GLenum mode, const GLsizei *count, GLenum type, const void *const*indices, GLsizei drawcount, const GLint *basevertex);
++// PFNGLBUFFERSTORAGEPROC (no GLES entry point)
++typedef void (GL_APIENTRYP PFNGLBUFFERSTORAGEPROC) (GLenum target, GLsizeiptr size, const void *data, GLbitfield flags);
++// PFNGLMAXSHADERCOMPILERTHREADSKHRPROC (no GLES entry point)
++typedef void (GL_APIENTRYP PFNGLMAXSHADERCOMPILERTHREADSKHRPROC) (GLuint count);
++
++#endif
+diff --git a/ext/sms_gx/src/gl_loader.cpp b/ext/sms_gx/src/gl_loader.cpp
+index 0fde88f..890ff29 100644
+--- a/ext/sms_gx/src/gl_loader.cpp
++++ b/ext/sms_gx/src/gl_loader.cpp
+@@ -60,13 +60,92 @@ void logTopCalls(uint32_t frames) {
+ #endif
+ }
+ 
++// Entry points GLES3 does not have at all (no prototype in any GLES header:
++// see gl_gles3_typedefs.h). load() fills them with these instead of the
++// driver's, so the call sites in the renderer need no Android branches. Each
++// shim does the closest thing GLES3 can do and logs, once, what that costs.
++#if defined(__ANDROID__)
++namespace {
++void saidOnce(bool& said, const char* what) {
++    if (said) return;
++    said = true;
++    gx::logmsg("%s", what);
++}
++}  // namespace
++
++void smsGxGles3ClearDepth(GLdouble depth) {
++    // glClearDepthf: same depth range, GLfloat instead of GLdouble.
++    glClearDepthf(GLfloat(depth));
++}
++void smsGxGles3DepthRange(GLdouble n, GLdouble f) {
++    // glDepthRangef: same range, GLfloat instead of GLdouble.
++    glDepthRangef(GLfloat(n), GLfloat(f));
++}
++void smsGxGles3PointSize(GLfloat size) {
++    // GLES3 has no fixed-function point size: points are gl_PointSize wide
++    // (1.0 unless the vertex shader sets it). GX point primitives draw one
++    // pixel wide until the point shader sets gl_PointSize (TODO).
++    static bool said;
++    saidOnce(said, "GLES3 has no glPointSize: points draw at gl_PointSize (1.0)");
++    (void)size;
++}
++void smsGxGles3LogicOp(GLenum opcode) {
++    // GLES3 has no colour logic op. The GX logic-op render mode draws with
++    // blending disabled, so it renders as a plain copy instead (TODO: emulate
++    // the 16 ops in the fragment shader).
++    static bool said;
++    saidOnce(said, "GLES3 has no glLogicOp: GX logic-op modes draw as a copy");
++    (void)opcode;
++}
++void smsGxGles3BindFragDataLocation(GLuint program, GLuint color, const GLchar* name) {
++    // GLES3 binds a shader's sole fragment output to location 0 by itself, so
++    // the colour-0 binds the shaders here make need nothing; a higher index
++    // needs EXT_blend_func_extended's glBindFragDataLocationEXT.
++    static bool said;
++    if (color != 0) saidOnce(said, "GLES3 has no glBindFragDataLocation: output index not bound");
++    (void)program;
++    (void)name;
++}
++void smsGxGles3MultiDrawElementsBaseVertex(GLenum mode, const GLsizei* count, GLenum type,
++                                           const void* const* indices, GLsizei drawcount,
++                                           const GLint* basevertex) {
++    // No GLES header has a multi-draw with a base vertex (EXT_multi_draw_arrays
++    // has no base vertex; EXT_draw_elements_base_vertex no multi-draw): issue
++    // the draws one at a time, which is the same picture, just more calls.
++    for (GLsizei i = 0; i < drawcount; i++) gx_glDrawElementsBaseVertex(mode, count[i], type, indices[i], basevertex[i]);
++}
++#endif
++
+ bool load(void* (*getProc)(const char*)) {
+     bool ok = true;
+-#define SMS_GX_LOAD(type, name)                                   \
+-    gx_##name = reinterpret_cast<type>(getProc(#name));           \
+-    if (!gx_##name) { gx::logmsg("GL entry point missing: %s", #name); ok = false; }
++#define SMS_GX_LOAD(type, name) gx_##name = reinterpret_cast<type>(getProc(#name));
+     SMS_GX_GL_FUNCS(SMS_GX_LOAD)
+ #undef SMS_GX_LOAD
++#if defined(__ANDROID__)
++    // The shims, then the names GLES gives the same entry point under an
++    // extension before it reached core.
++    gx_glClearDepth = &smsGxGles3ClearDepth;
++    gx_glDepthRange = &smsGxGles3DepthRange;
++    gx_glPointSize = &smsGxGles3PointSize;
++    gx_glLogicOp = &smsGxGles3LogicOp;
++    gx_glBindFragDataLocation = &smsGxGles3BindFragDataLocation;
++    gx_glMultiDrawElementsBaseVertex = &smsGxGles3MultiDrawElementsBaseVertex;
++    // Base-vertex draws are core in GLES 3.2, EXT/OES_draw_elements_base_vertex
++    // before that (the multi-draw shim above goes through this pointer).
++    if (!gx_glDrawElementsBaseVertex)
++        gx_glDrawElementsBaseVertex =
++            reinterpret_cast<PFNGLDRAWELEMENTSBASEVERTEXPROC>(getProc("glDrawElementsBaseVertexEXT"));
++    if (!gx_glDrawElementsBaseVertex)
++        gx_glDrawElementsBaseVertex =
++            reinterpret_cast<PFNGLDRAWELEMENTSBASEVERTEXPROC>(getProc("glDrawElementsBaseVertexOES"));
++#endif
++#define SMS_GX_CHECK(type, name)                                  \
++    if (!gx_##name) {                                             \
++        gx::logmsg("GL entry point missing: %s", #name);          \
++        ok = false;                                               \
++    }
++    SMS_GX_GL_FUNCS(SMS_GX_CHECK)
++#undef SMS_GX_CHECK
+ #define SMS_GX_LOAD_OPTIONAL(type, name) gx_##name = reinterpret_cast<type>(getProc(#name));
+     SMS_GX_GL_OPTIONAL_FUNCS(SMS_GX_LOAD_OPTIONAL)
+ #undef SMS_GX_LOAD_OPTIONAL
+diff --git a/ext/sms_gx/src/gx_glcache.h b/ext/sms_gx/src/gx_glcache.h
+index 18b1ffd..aaeb285 100644
+--- a/ext/sms_gx/src/gx_glcache.h
++++ b/ext/sms_gx/src/gx_glcache.h
+@@ -39,6 +39,15 @@ void glcForgetTexture(GLuint tex);  // a texture name was deleted
+ inline void glcCap(GLenum cap, int& shadow, bool on) {
+     if (shadow == int(on)) return;
+     shadow = on;
++#if defined(__ANDROID__)
++    // GLES3 has no colour logic op, no user clip distances and no depth clamp
++    // (gl_gles3_compat.h); enabling them would only put GL_INVALID_ENUM in the
++    // error queue, so the state is tracked but never sent. What that costs is
++    // in gl_gles3_compat.h and the shim comments in gl_loader.cpp.
++    if (cap == GL_COLOR_LOGIC_OP || cap == GL_DEPTH_CLAMP || cap == GL_CLIP_DISTANCE0 ||
++        cap == GL_CLIP_DISTANCE1)
++        return;
++#endif
+     if (on) glEnable(cap);
+     else glDisable(cap);
+ }
+diff --git a/ext/sms_gx/src/gx_platform.cpp b/ext/sms_gx/src/gx_platform.cpp
+index cc3d6b4..39e5557 100644
+--- a/ext/sms_gx/src/gx_platform.cpp
++++ b/ext/sms_gx/src/gx_platform.cpp
+@@ -950,13 +950,24 @@ void* eglGetProc(const char* name) { return reinterpret_cast<void*>(eglGetProcAd
+ bool tryEglDisplay(EGLDisplay dpy) {
+     EGLint major, minor;
+     if (dpy == EGL_NO_DISPLAY || !eglInitialize(dpy, &major, &minor)) return false;
++#if defined(__ANDROID__)
++    // Android's EGL implements GLES only (EGL_OPENGL_API is refused), so the
++    // headless context is a GLES 3 one: the same API the window path gets.
++    if (!eglBindAPI(EGL_OPENGL_ES_API)) return false;
++    const EGLint cfgAttr[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR, EGL_NONE};
++#else
+     if (!eglBindAPI(EGL_OPENGL_API)) return false;
+     const EGLint cfgAttr[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_NONE};
++#endif
+     EGLConfig cfg;
+     EGLint n = 0;
+     if (!eglChooseConfig(dpy, cfgAttr, &cfg, 1, &n) || n < 1) return false;
++#if defined(__ANDROID__)
++    const EGLint ctxAttr[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
++#else
+     const EGLint ctxAttr[] = {EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 3,
+                               EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT, EGL_NONE};
++#endif
+     EGLContext ctx = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, ctxAttr);
+     if (ctx == EGL_NO_CONTEXT) return false;
+     if (eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx)) return true;
+@@ -982,7 +993,11 @@ bool openHeadless(float scale) {
+         ok = tryEglDisplay(getPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, nullptr));
+     if (!ok) ok = tryEglDisplay(eglGetDisplay(EGL_DEFAULT_DISPLAY));
+     if (!ok) {
++#if defined(__ANDROID__)
++        logmsg("headless: no EGL GLES 3 context");
++#else
+         logmsg("headless: no EGL OpenGL 3.3 context (try LIBGL_ALWAYS_SOFTWARE=1)");
++#endif
+         return false;
+     }
+     if (!GXPC_Init(eglGetProc, scale)) return false;
+@@ -1343,7 +1358,15 @@ int GXPC_MouseCaptured(void) {
+     return 0;
+ #endif
+ }
+-int GXPC_GameInputBlocked(void) { return menuVisible(); }
++int GXPC_GameInputBlocked(void) {
++#if defined(SMS_GX_HAVE_SDL2)
++    return menuVisible();
++#else
++    // No window: the menus (cheat, warp, quit prompt, settings) are SDL2-only
++    // sources, so nothing can be open to block the game's input.
++    return 0;
++#endif
++}
+ int GXPC_RequestQuit(void) {
+ #ifdef SMS_GX_HAVE_SDL2
+     if (s_mode != MODE_WINDOW || !s_window) return 0;
+diff --git a/ext/sms_gx/src/gx_shader.cpp b/ext/sms_gx/src/gx_shader.cpp
+index 8c2edb9..98d8faa 100644
+--- a/ext/sms_gx/src/gx_shader.cpp
++++ b/ext/sms_gx/src/gx_shader.cpp
+@@ -1098,6 +1098,18 @@ static std::unordered_map<ProgramKey, ShaderProgram, ProgramKeyHash> s_lineProgr
+ static const ShaderProgram* lineProgram(const ProgramKey& key) {
+     auto it = s_linePrograms.find(key);
+     if (it != s_linePrograms.end()) return &it->second;
++#if defined(__ANDROID__)
++    // GX lines are expanded to screen-aligned quads by a geometry shader, and
++    // GLES3 has no geometry shader stage (EXT_geometry_shader arrives in ES
++    // 3.2, and <GLES3/gl3.h> has no GL_GEOMETRY_SHADER at all). The link below
++    // will fail, so lines draw nothing: the debug line overlays are blank.
++    // TODO: expand the lines on the CPU, or use the extension when present.
++    static bool said = false;
++    if (!said) {
++        said = true;
++        logmsg("GLES3 has no geometry shaders: GX line draws render nothing");
++    }
++#endif
+     g_statShaderCompiles++;
+     std::string vs = genLineVS(key.k), gs = genLineGS(), fs = genFS(key.k);
+     ShaderProgram sp;
+diff --git a/ext/sms_gx/src/gx_trace.cpp b/ext/sms_gx/src/gx_trace.cpp
+index 0c96789..ae28ed2 100644
+--- a/ext/sms_gx/src/gx_trace.cpp
++++ b/ext/sms_gx/src/gx_trace.cpp
+@@ -8,10 +8,53 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <math.h>
++#if defined(__ANDROID__)
++// bionic has no <execinfo.h>. The call stacks SMS_GX_TRACE_BT logs are taken
++// with the unwinder and printed as module-free addresses (resolve them with
++// llvm-symbolizer against the unstripped .so): there is no backtrace_symbols.
++#include <stdint.h>
++#include <unwind.h>
++#else
+ #include <execinfo.h>
++#endif
+ #include <atomic>
+ #include <sys/stat.h>
+ 
++#if defined(__ANDROID__)
++namespace {
++struct BtState {
++    void** out;
++    int max, n;
++};
++_Unwind_Reason_Code btStep(_Unwind_Context* ctx, void* arg) {
++    BtState* s = static_cast<BtState*>(arg);
++    if (s->n >= s->max) return _URC_END_OF_STACK;
++    uintptr_t pc = _Unwind_GetIP(ctx);
++    if (pc) s->out[s->n++] = reinterpret_cast<void*>(pc);
++    return _URC_NO_REASON;
++}
++int backtrace(void** out, int max) {
++    BtState s{out, max, 0};
++    _Unwind_Backtrace(btStep, &s);
++    return s.n;
++}
++// One block: the pointer array, then the strings, so free() frees both (the
++// callers free() what they get, as with glibc's backtrace_symbols).
++char** backtrace_symbols(void* const* list, int n) {
++    if (n <= 0) return nullptr;
++    const size_t strsz = 24;
++    char** names = static_cast<char**>(malloc(sizeof(char*) * size_t(n) + strsz * size_t(n)));
++    if (!names) return nullptr;
++    char* p = reinterpret_cast<char*>(names + n);
++    for (int i = 0; i < n; i++, p += strsz) {
++        snprintf(p, strsz, "0x%016llx", static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(list[i])));
++        names[i] = p;
++    }
++    return names;
++}
++}  // namespace
++#endif
++
+ namespace gx {
+ 
+ static int s_first = -2, s_last = -2;
+diff --git a/ext/sms_gx/src/vk/glvk_impl.h b/ext/sms_gx/src/vk/glvk_impl.h
+index b457290..2861a82 100644
+--- a/ext/sms_gx/src/vk/glvk_impl.h
++++ b/ext/sms_gx/src/vk/glvk_impl.h
+@@ -18,7 +18,14 @@
+ 
+ #include "volk.h"
+ #include "vk_mem_alloc.h"
++#if defined(__ANDROID__)
++// The Vulkan backend emulates the GL entry points, so it needs GL's types and constants, not a GL
++// implementation. Android has no GL/glcorearb.h: the same compat header the loader uses supplies
++// GLES3's declarations plus the desktop-only names the emulation mirrors.
++#include "../gl_gles3_compat.h"
++#else
+ #include <GL/glcorearb.h>
++#endif
+ 
+ #include <stddef.h>
+ #include <stdint.h>
+diff --git a/ext/sms_gx/tools/fetch-sdl2.sh b/ext/sms_gx/tools/fetch-sdl2.sh
+new file mode 100755
+index 0000000..e7ea2f8
+--- /dev/null
++++ b/ext/sms_gx/tools/fetch-sdl2.sh
+@@ -0,0 +1,41 @@
++#!/usr/bin/env bash
++# Vendors SDL2 into ext/SDL2 for offline Android builds of ext/sms_gx.
++#
++# The build itself does not need this script: on Android the sms_gx configure
++# downloads the same pinned tarball into its build tree when ext/SDL2 is absent.
++# Run it when the build host has no network, or to keep one copy for many builds.
++#
++#   tools/fetch-sdl2.sh                 # download the pinned tag
++#   SDL2_TARBALL=/path/SDL2.tar.gz tools/fetch-sdl2.sh   # from a local tarball
++#
++# Pinned: release-2.32.10
++# sha256 03f9d7c191a837525c9cda6406af2f2e48be02b5e7eb03d949cc9f1e9ca41c8b
++set -euo pipefail
++
++TAG=release-2.32.10
++SHA256=03f9d7c191a837525c9cda6406af2f2e48be02b5e7eb03d949cc9f1e9ca41c8b
++URL=https://github.com/libsdl-org/SDL/archive/refs/tags/${TAG}.tar.gz
++
++root=$(cd "$(dirname "$0")/../../.." && pwd)
++dest=${root}/ext/SDL2
++tar=${SDL2_TARBALL:-${root}/ext/.cache/SDL2-${TAG}.tar.gz}
++
++if [ ! -f "${tar}" ]; then
++    mkdir -p "$(dirname "${tar}")"
++    echo "fetching ${URL}"
++    curl -fL --retry 3 -o "${tar}.part" "${URL}"
++    mv "${tar}.part" "${tar}"
++fi
++
++echo "${SHA256}  ${tar}" | sha256sum -c -
++
++tmp=$(mktemp -d)
++trap 'rm -rf "${tmp}"' EXIT
++tar xzf "${tar}" -C "${tmp}"
++src=$(find "${tmp}" -maxdepth 1 -mindepth 1 -type d | head -n 1)
++test -f "${src}/include/SDL.h"
++
++rm -rf "${dest}"
++mkdir -p "${dest}"
++cp -a "${src}/." "${dest}/"
++echo "SDL2 ${TAG} vendored at ext/SDL2"
+diff --git a/ext/sms_gx/tools/gen_gles_typedefs.py b/ext/sms_gx/tools/gen_gles_typedefs.py
+new file mode 100644
+index 0000000..f88126e
+--- /dev/null
++++ b/ext/sms_gx/tools/gen_gles_typedefs.py
+@@ -0,0 +1,175 @@
++#!/usr/bin/env python3
++"""Generates src/gl_gles3_typedefs.h: the PFNGL*PROC typedefs that Android's
++<GLES3/gl3.h> does not declare but gl_funcs.h's X-macro lists name.
++
++gl_funcs.h is a loader table: SMS_GX_GL_FUNCS(X) names 111 entry points, each
++as X(PFNGLFOOPROC, glFoo). The desktop build gets the PFNGLFOOPROC typedefs
++from <GL/glcorearb.h>; Android's GLES3 headers have no GL/glcorearb.h and only
++declare the typedefs of the entry points GLES actually has. Rather than hand-
++write the remainder, this script derives every missing typedef mechanically:
++
++  * the function list comes from gl_funcs.h itself (so it can never drift),
++  * the signature comes from the GLES header that declares the entry point
++    (gl3.h, gl32.h, ... given on the command line),
++  * only entry points GLES has no prototype for at all use the FALLBACK table
++    below, which is the desktop (glcorearb.h) signature and is marked as such
++    in the output.
++
++Run from ext/sms_gx/ (defaults point at the NDK's GLES3 headers):
++
++    python3 tools/gen_gles_typedefs.py \
++        --gles-header $NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/GLES3/gl3.h \
++        --gles-header $NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/GLES3/gl32.h
++
++The output is checked in so a build needs neither Python nor the NDK's header
++paths; re-run it after editing SMS_GX_GL_FUNCS/OPTIONAL_FUNCS.
++"""
++
++import argparse
++import os
++import re
++import sys
++
++HERE = os.path.dirname(os.path.abspath(__file__))
++ROOT = os.path.dirname(HERE)
++GL_FUNCS = os.path.join(ROOT, "src", "gl_funcs.h")
++OUT = os.path.join(ROOT, "src", "gl_gles3_typedefs.h")
++
++# Entry points that no GLES header prototypes. Their signatures are the
++# desktop ones (glcorearb.h), kept because the loader still uses the same
++# PFNGL*PROC types and gl_loader.cpp installs a shim under Android (see
++# gl_funcs.h and the shim table in gl_loader.cpp).
++FALLBACK = {
++    "glLogicOp": ("void", "GLenum opcode"),
++    "glClearDepth": ("void", "GLdouble depth"),
++    "glDepthRange": ("void", "GLdouble n, GLdouble f"),
++    "glPointSize": ("void", "GLfloat size"),
++    # GLES 3.2 / EXT_draw_elements_base_vertex has Draw; the multi-draw form is
++    # only in EXT_multi_draw_arrays-class extensions, never in a GLES header.
++    "glMultiDrawElementsBaseVertex": ("void", "GLenum mode, const GLsizei *count, GLenum type, const void *const*indices, GLsizei drawcount, const GLint *basevertex"),
++    "glBindFragDataLocation": ("void", "GLuint program, GLuint color, const GLchar *name"),
++    "glMaxShaderCompilerThreadsKHR": ("void", "GLuint count"),
++    # Core in GL 4.4; GLES 3.1/EXT_buffer_storage, and no NDK GLES header
++    # prototypes it, so the optional loader entry keeps the desktop signature.
++    "glBufferStorage": ("void", "GLenum target, GLsizeiptr size, const void *data, GLbitfield flags"),
++}
++
++
++def xmacro_pairs(text, name):
++    """Yields (TYPE, name) from `#define <name>(X) X(A, b) X(C, d) ...`.
++
++    The first entry may sit on the #define line itself.
++    """
++    start = text.index("#define " + name)
++    first = text[start:].split("\n")[0]
++    body = [first[first.index(")") + 1:]]  # what follows `#define NAME(X)`
++    for line in text[start:].split("\n")[1:]:
++        body.append(line.rstrip())
++        if not line.rstrip().endswith("\\"):
++            break
++    body = " ".join(l[:-1].rstrip() if l.endswith("\\") else l for l in body)
++    return re.findall(r"X\(\s*(\w+)\s*,\s*(\w+)\s*\)", body)
++
++
++def parse_header(path):
++    """Returns (typedefs, prototypes) found in a GLES header.
++
++    typedefs: {PFNGLFOOPROC: "void (GL_APIENTRYP PFNGLFOOPROC) (GLenum)"}
++    prototypes: {glFoo: ("void", "GLenum mode")}
++    """
++    text = open(path, encoding="utf-8", errors="ignore").read()
++    typedefs = {}
++    for m in re.finditer(r"typedef\s+([^;()]+?)\s*\(\s*GL_APIENTRYP\s+(PFN\w+PROC)\s*\)\s*\(([^;]*?)\)\s*;",
++                         text, re.S):
++        typedefs[m.group(2)] = (" ".join(m.group(1).split()), " ".join(m.group(3).split()))
++    protos = {}
++    for m in re.finditer(r"GL_APICALL\s+([\w\s\*]+?)\s+GL_APIENTRY\s+(\w+)\s*\(([^;]*?)\)\s*;", text, re.S):
++        ret = " ".join(m.group(1).split())
++        protos[m.group(2)] = (ret, " ".join(m.group(3).split()))
++    return typedefs, protos
++
++
++def main():
++    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
++    default = os.path.join(
++        os.environ.get("ANDROID_NDK_HOME", ""),
++        "toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/GLES3")
++    ap.add_argument("--gles-header", action="append", default=None,
++                    metavar="PATH",
++                    help="GLES header to take signatures from (repeatable). "
++                         "The FIRST is the baseline the build includes, so a "
++                         "typedef it lacks is generated even when a later "
++                         "(higher-version) header has it. Default: "
++                         "<NDK>/GLES3/gl3.h, <NDK>/GLES3/gl32.h")
++    ap.add_argument("--out", default=OUT)
++    args = ap.parse_args()
++
++    headers = args.gles_header or [os.path.join(default, "gl3.h"),
++                                   os.path.join(default, "gl32.h")]
++    baseline, have_proto, proto_src, used = {}, {}, {}, []
++    for i, h in enumerate(headers):
++        td, pr = parse_header(h)
++        if i == 0:
++            baseline = td
++        have_proto.update(pr)
++        for fn in pr:
++            proto_src.setdefault(fn, os.path.basename(h))
++        used.append(h)
++
++    text = open(GL_FUNCS, encoding="utf-8").read()
++    pairs = xmacro_pairs(text, "SMS_GX_GL_FUNCS(X)")
++    opt = xmacro_pairs(text, "SMS_GX_GL_OPTIONAL_FUNCS(X)")
++    if not pairs:
++        sys.exit("gen_gles_typedefs: no entries found in SMS_GX_GL_FUNCS")
++
++    generated, missing = [], []
++    for typ, fn in pairs + opt:
++        if typ in baseline:
++            continue
++        if fn in have_proto:
++            ret, params = have_proto[fn]
++            generated.append((typ, ret, params, "prototype from " + proto_src[fn]))
++        elif fn in FALLBACK:
++            ret, params = FALLBACK[fn]
++            generated.append((typ, ret, params, "no GLES entry point"))
++        else:
++            missing.append((typ, fn))
++    if missing:
++        sys.exit("gen_gles_typedefs: no signature for %s; add them to FALLBACK"
++                 % ", ".join(t for t, _ in missing))
++
++    out = ["// Generated by tools/gen_gles_typedefs.py from src/gl_funcs.h; do not edit.",
++           "//",
++           "// The PFNGL*PROC typedefs Android's <GLES3/gl3.h> lacks for the entry",
++           "// points gl_funcs.h's loader table names. A typedef counts as needed",
++           "// when the FIRST header below (the one the build includes) has no",
++           "// such typedef; its signature comes from whichever header declares",
++           "// the entry point:",
++           ]
++    for h in used:
++        out.append("//   GLES3/" + os.path.basename(h))
++    out += ["//",
++            "// 'no GLES entry point' marks a desktop-only call: GLES has no",
++            "// prototype to take, so the desktop signature is kept and",
++            "// gl_loader.cpp installs a shim for it under __ANDROID__.",
++            "#ifndef SMS_GX_GL_GLES3_TYPEDEFS_H",
++            "#define SMS_GX_GL_GLES3_TYPEDEFS_H",
++            "",
++            "#if !defined(__ANDROID__)",
++            "#error \"gl_gles3_typedefs.h belongs to the Android (GLES3) build\"",
++            "#endif",
++            ""]
++    for typ, ret, params, why in generated:
++        out.append("// %s (%s)" % (typ, why))
++        out.append("typedef %s (GL_APIENTRYP %s) (%s);" % (ret, typ, params))
++    out += ["", "#endif", ""]
++    with open(args.out, "w", encoding="utf-8") as f:
++        f.write("\n".join(out))
++    print("wrote %s: %d typedefs (%d from GLES headers, %d fallback)"
++          % (args.out, len(generated),
++             sum(1 for g in generated if g[3].startswith("prototype")),
++             sum(1 for g in generated if g[3] == "no GLES entry point")))
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/host/gsthread.c b/host/gsthread.c
+index 8fdefdb..15baccb 100644
+--- a/host/gsthread.c
++++ b/host/gsthread.c
+@@ -22,11 +22,16 @@
+ #define COLO_CTX 1
+ typedef ColoCtx CoCtx;
+ #define swapcontext(from, to) colo_ctx_swap((from), (to))
+-#elif defined(__ANDROID__) && defined(__aarch64__)
++#elif defined(__ANDROID__)
+ /* Android: bionic has no getcontext / makecontext / swapcontext at all (NDK r29's <ucontext.h>
+- * is only <sys/ucontext.h>, the struct a signal handler gets), so the arm64 context macOS has
+- * (ctx_arm64.c, taken from macos.c) is the one every Android build uses */
++ * is only <sys/ucontext.h>, the struct a signal handler gets), so the hand-written switch macOS
++ * has is the one every Android build uses — arm64's from ctx_arm64.c, 32-bit ARM's from
++ * ctx_armv7.c (AAPCS32's callee-saved set is smaller). */
++#if defined(__aarch64__)
+ #include "ctx_arm64.h"
++#else
++#include "ctx_armv7.h"
++#endif
+ #define COLO_CTX 1
+ typedef ColoCtx CoCtx;
+ #define swapcontext(from, to) colo_ctx_swap((from), (to))
+-- 
+2.55.0
+

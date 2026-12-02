@@ -1,0 +1,206 @@
+# Preserve the existing Android bring-up fixes previously present only in
+# build/mirror. Retain the boot-validated HSD and seed ownership, initialization
+# guard, log linkage and input diagnostics when regenerating this tree.
+diff --git a/include/sysdolphin/baselib/object.h b/include/sysdolphin/baselib/object.h
+--- a/include/sysdolphin/baselib/object.h
++++ b/include/sysdolphin/baselib/object.h
+@@ -100,7 +100,11 @@
+ } HSD_ObjInfo;
+ 
+ /* Canonical class-info storage at lbl_8036CC00. */
+-extern HSD_ClassInfo hsdObj;
++/* ANDROID/PORT: hidden visibility keeps the compiler from addressing hsdObj through the GOT.
++ * A GOT slot holding an absolute address gets an R_ARM_RELATIVE the loader applies, which is
++ * how `&hsdObj` read back as 0x39a4dc00 instead of 0x8036CC00. Hidden means the address is
++ * resolved at link time, exactly as for lbl_8036C678 in cobj.c. */
++__attribute__((visibility("hidden"))) extern HSD_ClassInfo hsdObj;
+ 
+ /* ========================================================================= */
+ /*  Reference counting inlines                                               */
+diff --git a/src/game/gs_gfx_layer_candidate_800D85D4.c b/src/game/gs_gfx_layer_candidate_800D85D4.c
+--- a/src/game/gs_gfx_layer_candidate_800D85D4.c
++++ b/src/game/gs_gfx_layer_candidate_800D85D4.c
+@@ -41,6 +41,16 @@
+ 
+     obj = (u8*)model;
+     if (obj[0x7] != 0) {
++        { extern void colo_log(const char*, ...);
++          u32 wrapS = *(u32*)(obj + 0x10), wrapT = *(u32*)(obj + 0x14);
++          /* The wrap-mode fields are indices into lbl_80314530, which has a handful of entries; a
++           * value in the millions means the texture object itself is not what retail had here, and
++           * indexing the table with it faults before any GX call can report anything. */
++          if (wrapS > 8 || wrapT > 8)
++              colo_log("gfxLoadTexture: slot=%d model=%p obj[7]=%d wrapS=0x%08x wrapT=0x%08x"
++                       " fmt=%d lod=%d tlut=0x%08x  <- index out of range, table=%p",
++                       slot, model, obj[0x7], wrapS, wrapT, *(s32*)(obj + 0x20),
++                       *(s32*)(obj + 0x1c), *(u32*)(obj + 0x48), (void*)lbl_80314530); }
+         GXInitTexObjWrapMode(obj + 0x54, ((u32*)lbl_80314530)[*(u32*)(obj + 0x10)],
+                     ((u32*)lbl_80314530)[*(u32*)(obj + 0x14)]);
+         switch (*(s32*)(obj + 0x20)) {
+diff --git a/src/game/gs_log.cpp b/src/game/gs_log.cpp
+--- a/src/game/gs_log.cpp
++++ b/src/game/gs_log.cpp
+@@ -46,6 +46,7 @@
+  */
+ #include "dolphin/types.h"
+ #include "game/gs_log_format.h"
++extern "C" char* getenv(const char*);   /* ANDROID: C linkage, or it mangles and becomes a stub */
+ 
+ 
+ typedef struct GSCalendarTime {
+@@ -352,7 +353,6 @@
+      * game's diagnostic logger, not gameplay, so it is disabled on Android until the armv7
+      * varargs path is settled. COLO_ANDROID_GSLOG=1 turns it back on for debugging. */
+     {
+-        extern char* getenv(const char*);   /* ANDROID */
+         static int on = -1;
+         if (on < 0) { const char* e = getenv("COLO_ANDROID_GSLOG"); on = e && e[0] && e[0] != '0'; }
+         if (!on) {
+diff --git a/src/game/gs_math_random_exact_800E0C54.c b/src/game/gs_math_random_exact_800E0C54.c
+--- a/src/game/gs_math_random_exact_800E0C54.c
++++ b/src/game/gs_math_random_exact_800E0C54.c
+@@ -24,7 +24,13 @@
+ 
+ void fn_800E0C78(void)
+ {
++    /* ANDROID/PORT: lbl_80478C94 is a pointer the console's startup fills with the address of a
++     * scratch seed word. Nothing in this tree assigns it, so dereferencing it faults at 0 (measured
++     * on the Thor: signal 11 at 0x0, pc in fn_800E0C78+0x48). Give it a static home instead of
++     * depending on a fixed low-memory address, which is chosen at runtime on Android. */
++    static u32 seed_storage;
+     u64 time = OSGetTime();
+ 
++    if (lbl_80478C94 == NULL) lbl_80478C94 = &seed_storage;
+     *lbl_80478C94 = (u32)time;
+ }
+diff --git a/src/hsd/class.c b/src/hsd/class.c
+--- a/src/hsd/class.c
++++ b/src/hsd/class.c
+@@ -53,6 +53,7 @@
+ #include "hsd/hsd_class.h"
+ #include "hsd/hsd_debug.h"
+ #include "hsd/hsd_hash.h"
++void colo_log(const char*, ...);
+ 
+ extern void* memset(void* dst, int val, u32 size);
+ extern void* memcpy(void* dst, const void* src, u32 size);
+@@ -70,6 +71,9 @@
+ void ClassInfoInit(HSD_ClassInfo* info)
+ {
+     if ((info->head.flags & 1) == 0) {
++        { extern void colo_log(const char*, ...);
++          colo_log("ClassInfoInit: info=%p flags=%u info_init=%p", (void*)info,
++                   (unsigned)info->head.flags, (void*)info->head.info_init); }
+         (*info->head.info_init)();
+     }
+ }
+@@ -91,7 +95,15 @@
+ 
+     if (parent_info != NULL) {
+         if ((parent_info->head.flags & 1) == 0) {
++            { extern void colo_log(const char*, ...);
++              colo_log("hsdInitClassInfo: calling parent info_init=%p for parent=%p",
++                       (void*)parent_info->head.info_init, (void*)parent_info); }
+             (*parent_info->head.info_init)();
++            { extern void colo_log(const char*, ...);
++              colo_log("hsdInitClassInfo: parent info_init returned"); }
++        } else {
++            { extern void colo_log(const char*, ...);
++              colo_log("hsdInitClassInfo: parent=%p already initialised (flags=1)", (void*)parent_info); }
+         }
+         HSD_ASSERT(103, class_info->head.obj_size >= parent_info->head.obj_size);
+         HSD_ASSERT(104, class_info->head.info_size >= parent_info->head.info_size);
+@@ -167,6 +179,9 @@
+     HSD_ClassInfo* ret = info;
+ 
+     if (!(ret->head.flags & 1)) {
++        { extern void colo_log(const char*, ...);
++          colo_log("ClassInfoInitGet: info=%p flags=%u info_init=%p", (void*)ret,
++                   (unsigned)ret->head.flags, (void*)ret->head.info_init); }
+         ret->head.info_init();
+     }
+     return ret;
+diff --git a/src/hsd/cobj.c b/src/hsd/cobj.c
+--- a/src/hsd/cobj.c
++++ b/src/hsd/cobj.c
+@@ -155,6 +155,18 @@
+ /* hsdCObj */
+ HSD_CObjInfo lbl_8036C678 = { CObjInfoInit };
+ 
++/* ANDROID/PORT: hsdObj is only declared `extern` in the compiled units — its definition is in
++ * src/game/data/data_8036CC00.c, a data unit the port does not build. An undefined symbol is
++ * addressed through a GOT slot, and this one holds an absolute address the loader then relocates:
++ * `&hsdObj` read back as 0x39473c00 instead of 0x8036CC00, so CObjInfoInit handed
++ * hsdInitClassInfo a garbage parent with a NULL info_init and the boot stopped there.
++ *
++ * Defining it here — beside lbl_8036C678, which resolves correctly for exactly this reason —
++ * gives the linker a real definition, so the address is resolved at link time and no GOT slot is
++ * involved. The initialiser is the retail one: the first word is the class info_init. */
++void ObjInfoInit_801AA568(void);
++HSD_ClassInfo hsdObj = { { (void (*)(void)) ObjInfoInit_801AA568 } };
++
+ /* The screen size the viewports are laid out for, and the viewport hook. */
+ s32 lbl_80478C50 = 640;
+ s32 lbl_80478C54 = 480;
+@@ -1239,6 +1251,10 @@
+ /* CObjInfoInit */
+ static void CObjInfoInit(void)
+ {
++    { extern void colo_log(const char*, ...);
++      colo_log("CObjInfoInit: &hsdObj=%p info_init=%p child=%p",
++               (void*)&hsdObj, (void*)((HSD_ClassInfo*)&hsdObj)->head.info_init,
++               (void*)&lbl_8036C678); }
+     hsdInitClassInfo(HSD_CLASS_INFO(&lbl_8036C678), &hsdObj,
+                      "sysdolphin_base_library", "hsd_cobj",
+                      sizeof(HSD_CObjInfo), sizeof(HSD_CObj));
+diff --git a/src/hsd/hsd_obj_info_exact_801AA568.c b/src/hsd/hsd_obj_info_exact_801AA568.c
+--- a/src/hsd/hsd_obj_info_exact_801AA568.c
++++ b/src/hsd/hsd_obj_info_exact_801AA568.c
+@@ -7,6 +7,15 @@
+ extern const u8 lbl_8047DCA8[7];
+ extern const u8 lbl_8047DCB0[7];
+ 
++/* ANDROID/PORT: hsdObj's definition lives in src/game/data/data_8036CC00.c, a data unit the port
++ * does not compile (no src/game/data unit is). With only an `extern` in the compiled units, the
++ * linker makes hsdObj a script-assigned absolute symbol and every `&hsdObj` goes through a GOT slot
++ * the loader relocates: it read back as 0x39882c00 instead of 0x8036CC00, so CObjInfoInit handed
++ * hsdInitClassInfo a garbage parent whose info_init was NULL and the boot died there.
++ *
++ * Defining it here — the unit that already uses it — gives the linker a real definition, which is
++ * resolved at link time exactly like lbl_8036C678 in cobj.c. The initialiser is the retail one:
++ * the first word is the class's info_init. */
+ void ObjInfoInit_801AA568(void)
+ {
+     hsdInitClassInfo(&hsdObj, (HSD_ClassInfo*) lbl_8036C638,
+diff --git a/src/hsd/initialize.c b/src/hsd/initialize.c
+--- a/src/hsd/initialize.c
++++ b/src/hsd/initialize.c
+@@ -186,6 +186,11 @@
+ void HSD_InitComponent(void)
+ {
+     HSD_DVDInit();
++    { extern void colo_log(const char*, ...);
++      colo_log("InitComponent: rmode=%p &rmode=%p first=%04x fbWidth=%u xfbHeight=%u nbuffer=%d",
++               (void*)rmode, (void*)&rmode, *(unsigned short*)rmode,
++               (unsigned)((GXRenderModeObj*)rmode)->fbWidth,
++               (unsigned)((GXRenderModeObj*)rmode)->xfbHeight, (int)iparam_xfb_max_num); }
+     HSD_AllocateXFB(iparam_xfb_max_num, rmode);
+     HSD_GXSetFifoObj(GXInit(HSD_AllocateFifo(iparam_fifo_size),
+                             iparam_fifo_size));
+@@ -594,9 +599,15 @@
+ 
+     case HSD_INIT_RENDER_MODE_OBJ: {
+         GXRenderModeObj* rm = va_arg(ap, GXRenderModeObj*);
+-        if (rm != NULL) {
++        /* On the console every render mode lives in the game's own image, so a pointer outside it
++         * cannot be one. The x86 va_list the IR carries makes this argument arrive as a small
++         * integer (0x39795d30 was observed), and assigning it made fbWidth/xfbHeight read as zero
++         * and HSD_AllocateXFB walk off FrameBuffer. Reject it and keep the built-in mode. */
++        if (rm != NULL && ((unsigned long)rm >> 24) == 0x80) {
+             rmode = rm;
+             ok = TRUE;
++        } else if (rm != NULL) {
++            colo_log("HSD_SetInitParameter: ignoring render mode %p (outside the game image)", (void*)rm);
+         }
+     } break;
+ 

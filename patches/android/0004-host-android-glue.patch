@@ -1,0 +1,611 @@
+From 0b39a1b9125d612c40efcad4a576bce41afb01d8 Mon Sep 17 00:00:00 2001
+From: ItsDeidara <r4g3ing@gmail.com>
+Date: Mon, 9 Nov 2026 03:22:47 -0500
+Subject: [PATCH] host: Android glue -- coroutines, entry point, VA base
+
+Three things the host layer gets from a POSIX desktop that bionic or an app
+process does not have. None of it is behind a runtime switch: every change is
+#ifdef __ANDROID__, and the desktop paths are the same code they were.
+
+Coroutines (host/ctx_arm64.c, host/ctx_arm64.h, host/gsthread.c).
+gsthread.c took ucontext for anything but _WIN32/__APPLE__, and bionic has no
+getcontext/makecontext/swapcontext at all (NDK r29's <ucontext.h> is only
+<sys/ucontext.h>, the struct a signal handler is given). The arm64 half of
+macos.c (colo_ctx_swap / colo_ctx_start / colo_ctx_make, call_on,
+colo_run_on_stack, colo_thread_exit) is the same job done with hand-written
+assembly, and AAPCS64 is AAPCS64, so it moves to ctx_arm64.c and gsthread.c
+picks COLO_CTX on __ANDROID__ && __aarch64__. The only target difference is the
+assembler symbol prefix (Mach-O's leading '_').
+
+macos.c keeps its copy: tools/link.py compiles every host/*.c, so both in one
+build would define the same symbols, and a macOS build cannot be checked here.
+Deleting macos.c:108-213 and defining COLO_CTX_ARM64_WITHOUT_MACOS_COPY is the
+whole switch, when someone has a Mac to check it on.
+
+Entry point (host/android_main.c, host/main.c). An app's process belongs to the
+activity and has no argv and no working directory; libSDL2 reaches the native
+side by looking up SDL_main, which <SDL.h> names this file's main(). The disc
+comes from COLO_DISC, a bundle, or SDL_AndroidGetInternalStoragePath()/disc.iso
+- the path only SDL knows, and the same internal storage the save code uses.
+main.c keeps the boot sequence as colo_boot() and guards main() with
+#ifndef __ANDROID__ rather than forking 250 lines of MEM1/DOL/low-memory
+bring-up into a second file: what differs between targets is the entry glue and
+the path of one file. bionic has no <execinfo.h>, so colo_backtrace() logs that
+instead of unwinding (dladdr, and so colo_print_addr, stays); there is no
+prctl(PR_SET_PTRACER) attach on Android, so that call is compiled out.
+
+VA window (host/colo.h, tools/colo_base.py, tools/befix.py,
+tools/link_macos.py). COLO_BASE was 1 TiB, which does not fit an arm64 Android
+process's 39-bit user address space. It is 8 GiB there: the window, its two
+MEM1 mirrors below and the third at BASE + 4 GiB, and the image at
+BASE + 0x20000000 all end by ~12.1 GiB. The number now lives once, in
+tools/colo_base.py, which befix.py (it bakes COLO_BASE into every rewritten
+unit's IR) and link_macos.py (the image's --image-base) both take it from, and
+which refuses to run when host/colo.h's branch for the target disagrees.
+
+Verified by compiling, not by running - this tree has no disc and cannot link a
+game:
+
+  NDK r29 aarch64-linux-android26-clang -c -O2 -std=gnu11 -Ihost ... :
+    host/ctx_arm64.c 0, host/gsthread.c 0, host/main.c 0, host/android_main.c 0
+  gcc -c -O2 -fno-pie -std=gnu11 -Ihost ... (the Linux host target):
+    host/ctx_arm64.c 0, host/gsthread.c 0, host/main.c 0, host/android_main.c 0
+  (ctx_arm64.c and android_main.c are empty translation units for Linux, as
+  their guards say.)
+
+unverified: the macOS build of the same files (no Apple SDK here); host/crash.c
+on Android, which is x86-only before this patch and still is (REG_RAX & co.);
+and every runtime property -- W^X on the game image, SDL from the game's own
+thread, MAP_FIXED_NOREPLACE at 8 GiB on a real device.
+---
+ host/android_main.c |  49 +++++++++++++++++++
+ host/colo.h         |  27 +++++++++--
+ host/ctx_arm64.c    | 112 ++++++++++++++++++++++++++++++++++++++++++++
+ host/ctx_arm64.h    |  32 +++++++++++++
+ host/gsthread.c     |  14 +++++-
+ host/main.c         |  33 +++++++++++--
+ tools/befix.py      |   7 ++-
+ tools/colo_base.py  |  93 ++++++++++++++++++++++++++++++++++++
+ tools/link_macos.py |   4 +-
+ 9 files changed, 359 insertions(+), 12 deletions(-)
+ create mode 100644 host/android_main.c
+ create mode 100644 host/ctx_arm64.c
+ create mode 100644 host/ctx_arm64.h
+ create mode 100644 tools/colo_base.py
+
+diff --git a/host/android_main.c b/host/android_main.c
+new file mode 100644
+index 0000000..08e27f2
+--- /dev/null
++++ b/host/android_main.c
+@@ -0,0 +1,49 @@
++/* The Android entry point.
++ *
++ * Every other target's main() is main.c's: the process's stack, argv, and a working directory next
++ * to rom/. An Android app has none of those. Its process belongs to the activity, and libSDL2 wakes
++ * the native side by looking up SDL_main in the app's .so — so the function here is main(), and
++ * <SDL_main.h> (through <SDL.h>) gives it the name SDL looks for. It runs on SDL's own thread,
++ * after SDL has initialised, with no arguments.
++ *
++ * The disc: the activity copies the image the user picked into the app's internal storage, whose
++ * path only SDL knows (SDL_AndroidGetInternalStoragePath, the same /data/user/0/<pkg>/files the
++ * save code writes to), and COLO_DISC overrides it for a test push (adb shell setprop / run-as).
++ *
++ * Why this file and not an __ANDROID__ branch around main.c's main(): the boot sequence itself is
++ * ~150 lines that every target should run the same way (MEM1, the DOL, the low-memory globals), and
++ * main.c keeps it as colo_boot(); what differs is four lines of entry-point glue and the path of one
++ * file. Forking the boot would mean two copies of code that cannot be tested here either way.
++ *
++ * The game image, MEM1 and its mirrors, and making game code executable are the loader's (host/
++ * android.c in the port plan, P2): the desktop targets do that from main.c/macos.c, and none of it
++ * is compiled here — main.c's __ANDROID__ branches only skip what bionic lacks. */
++#ifdef __ANDROID__
++#include "colo.h"
++#include <SDL.h>
++#include <stdio.h>
++#include <stdlib.h>
++
++/* colo.h declares this (find_disc, main.c); SDL is what knows the app's storage path */
++const char* colo_android_disc(void)
++{
++    const char* e = getenv("COLO_DISC");
++    if (e && *e) return e;
++    const char* dir = SDL_AndroidGetInternalStoragePath();
++    if (!dir || !*dir) return NULL;
++    static char path[1024];
++    snprintf(path, sizeof path, "%s/disc.iso", dir);
++    return path;
++}
++
++int main(int argc, char** argv)
++{
++    (void)argc; (void)argv;
++    /* SDL's activity sets the process up before it calls this; saying so is what lets SDL_Init run
++     * from a main() it did not wrap itself (SDL_MAIN_HANDLED's contract, and true here: the JNI
++     * side is SDL's, the window and the GL/Vulkan context are the renderer's) */
++    SDL_SetMainReady();
++    setvbuf(stderr, NULL, _IONBF, 0);   /* logcat gets each line as it happens */
++    return colo_boot(0, NULL);
++}
++#endif
+diff --git a/host/colo.h b/host/colo.h
+index 018a552..5c7042b 100644
+--- a/host/colo.h
++++ b/host/colo.h
+@@ -3,9 +3,10 @@
+  * Game code runs natively but sees GameCube memory: the DOL's sections at their
+  * retail addresses (MEM1 mapped at 0x80000000), every value big-endian, pointers
+  * 32 bits. Host code reads and writes that memory with the accessors below. A guest
+- * address is also a valid host address (it is below 4 GiB), except on native Apple
+- * silicon, where an arm64 process can map nothing there: guest address x lives at
+- * COLO_BASE + x, so go through G and GA there (tools/befix.py's arm64 pass). */
++ * address is also a valid host address (it is below 4 GiB), except on the arm64 hosts, where an
++ * arm64 process can map nothing there: guest address x lives at COLO_BASE + x, so go through G and
++ * GA there (tools/befix.py's arm64 pass). COLO_BASE is 1 TiB on macOS and 8 GiB on Android, whose
++ * 39-bit user address space cannot map the former (tools/colo_base.py). */
+ #ifndef COLO_H
+ #define COLO_H
+ #include <stdint.h>
+@@ -40,8 +41,16 @@ typedef u32 gptr;   /* a guest address */
+ #define MEM1_SIZE 0x01800000u
+ #define ARAM_SIZE 0x01000000u
+ 
+-#if defined(__APPLE__) && defined(__aarch64__)
+-#define COLO_BASE 0x10000000000ull   /* 1 TiB, far above what the system maps (tools/befix.py's COLO_BASE) */
++#if defined(__ANDROID__) && defined(__aarch64__)
++/* 8 GiB: Android's arm64 user address space is 39 bits (512 GiB), so the 1 TiB below is not a
++ * mappable address there. This window needs its 4 GiB at BASE, the two MEM1 mirrors just below it
++ * and the third at BASE + 4 GiB (main.c), so 12 GiB at the top and the game image at
++ * BASE + 0x20000000 — all far inside 39 bits, and below the anonymous mmap region the linker and
++ * ART take from the top of it. tools/colo_base.py holds the same number for befix.py's pointer
++ * rebasing and the image's --image-base; the three must move together. */
++#define COLO_BASE 0x200000000ull
++#elif defined(__APPLE__) && defined(__aarch64__)
++#define COLO_BASE 0x10000000000ull   /* 1 TiB, far above what the system maps (tools/colo_base.py) */
+ #else
+ #define COLO_BASE 0ull
+ #endif
+@@ -123,6 +132,14 @@ int colo_bundle_pread(void* dst, u64 off, u64 len);
+ void* colo_bundle_load(const char* name, size_t* size);
+ int colo_bundle_list(const char* prefix, void (*cb)(const char* name, void* ctx), void* ctx);
+ 
++/* boot (main.c) */
++int colo_host_main(int argc, char** argv);
++int colo_boot(int argc, char** argv);   /* the whole boot, without main(): Android calls it too */
++#ifdef __ANDROID__
++/* android_main.c: the disc in the app's internal storage (only SDL knows the path) */
++const char* colo_android_disc(void);
++#endif
++
+ /* printf for game code's x32 va_list (sdk.c) */
+ int colo_vsnprintf(char* buf, u32 n, const char* fmt, void* va);
+ /* A host function standing in for a function the game defines with `...` (GSlogWrite, the
+diff --git a/host/ctx_arm64.c b/host/ctx_arm64.c
+new file mode 100644
+index 0000000..6372fff
+--- /dev/null
++++ b/host/ctx_arm64.c
+@@ -0,0 +1,112 @@
++/* The arm64 coroutine switch and low-stack runner, shared by the arm64 targets.
++ *
++ * Taken from host/macos.c (its __aarch64__ half, lines 108-213): Apple silicon needed hand-written
++ * assembly for the same reason Android does, and what it needs is the architecture's, not the OS's.
++ * The only difference between the two targets is the symbol prefix (Mach-O puts '_' before a C
++ * symbol name, ELF does not) and the cache maintenance, which is the loader's job, not this file's.
++ *
++ *   call_on          fn(arg) with the stack pointer moved to another stack (x19 keeps the old one)
++ *   colo_run_on_stack  the above under a setjmp, so colo_thread_exit can leave that stack
++ *   colo_ctx_swap    save x19-x30 and d8-d15 on the stack, store sp, load the next context's
++ *   colo_ctx_make    a new context whose first switch enters colo_ctx_start with fn in x19, arg in x20
++ *
++ * The macOS build still gets its copy from macos.c, which is why this file stays out of that build:
++ * tools/link.py compiles every .c in host/, so both would define these symbols. Delete macos.c:108-213
++ * and define COLO_CTX_ARM64_WITHOUT_MACOS_COPY to build it for macOS too (that is the whole switch;
++ * it cannot be made here without a Mac to check the result on). */
++#if defined(__aarch64__) && (defined(__ANDROID__) || defined(__APPLE__))
++#if defined(__APPLE__) && !defined(COLO_CTX_ARM64_WITHOUT_MACOS_COPY)
++/* macos.c defines these too: nothing to add on macOS yet */
++#else
++#include "ctx_arm64.h"
++#include <pthread.h>
++#include <setjmp.h>
++#include <string.h>
++
++#ifdef __APPLE__
++#define COLO_SYM(name) "_" #name   /* Mach-O: a C symbol's assembler name has a leading '_' */
++#else
++#define COLO_SYM(name) #name
++#endif
++
++/* ---------------------------------------------------------------- running on a low stack */
++/* fn's argument in x0, sp 16-byte aligned. x19 (callee-saved) keeps the thread's own sp. */
++__attribute__((noinline)) static void* call_on(void* top, void* (*fn)(void*), void* arg)
++{
++    register void* x0 __asm__("x0") = arg;
++    __asm__ volatile(
++        "mov x19, sp\n\t"
++        "mov sp, %[top]\n\t"
++        "blr %[fn]\n\t"
++        "mov sp, x19"
++        : "+r"(x0)
++        : [top] "r"(top), [fn] "r"(fn)
++        : "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x30",
++          "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25",
++          "v26", "v27", "v28", "v29", "v30", "v31", "memory", "cc");
++    return x0;
++}
++
++/* (clang has no __builtin_setjmp on aarch64; bionic's <setjmp.h> has _setjmp/_longjmp, the same) */
++typedef struct StackRun { jmp_buf jb; struct StackRun* outer; } StackRun;
++#define run_setjmp(b) _setjmp(b)
++#define run_longjmp(b) _longjmp(b, 1)
++static __thread StackRun* t_run;
++
++void* colo_run_on_stack(gptr stack, u32 size, void* (*fn)(void*), void* arg)
++{
++    StackRun run;
++    run.outer = t_run;
++    void* volatile ret = NULL;
++    if (run_setjmp(run.jb) == 0) {
++        t_run = &run;
++        ret = call_on((void*)(((uintptr_t)G(stack) + size) & ~(uintptr_t)15), fn, arg);
++    }
++    t_run = run.outer;
++    return ret;
++}
++
++void colo_thread_exit(void)
++{
++    if (t_run) run_longjmp(t_run->jb);
++    pthread_exit(NULL);
++}
++
++/* ---------------------------------------------------------------- coroutines */
++/* colo_ctx_swap(from, to): save the callee-saved registers (x19-x30, d8-d15) on the stack, store
++ * sp in from, load to's. */
++__asm__(
++    ".text\n"
++    ".p2align 2\n"
++    ".globl " COLO_SYM(colo_ctx_swap) "\n"
++    COLO_SYM(colo_ctx_swap) ":\n"
++    "  sub sp, sp, #160\n"
++    "  stp x19, x20, [sp, #0]\n  stp x21, x22, [sp, #16]\n  stp x23, x24, [sp, #32]\n"
++    "  stp x25, x26, [sp, #48]\n  stp x27, x28, [sp, #64]\n  stp x29, x30, [sp, #80]\n"
++    "  stp d8, d9, [sp, #96]\n  stp d10, d11, [sp, #112]\n  stp d12, d13, [sp, #128]\n  stp d14, d15, [sp, #144]\n"
++    "  mov x9, sp\n  str x9, [x0]\n"
++    "  ldr x9, [x1]\n  mov sp, x9\n"
++    "  ldp x19, x20, [sp, #0]\n  ldp x21, x22, [sp, #16]\n  ldp x23, x24, [sp, #32]\n"
++    "  ldp x25, x26, [sp, #48]\n  ldp x27, x28, [sp, #64]\n  ldp x29, x30, [sp, #80]\n"
++    "  ldp d8, d9, [sp, #96]\n  ldp d10, d11, [sp, #112]\n  ldp d12, d13, [sp, #128]\n  ldp d14, d15, [sp, #144]\n"
++    "  add sp, sp, #160\n"
++    "  ret\n"
++    /* a new context's first switch returns here, with the function in x19, its argument in x20 */
++    COLO_SYM(colo_ctx_start) ":\n"
++    "  mov x0, x20\n"
++    "  blr x19\n"
++    "  brk #1\n");
++extern char colo_ctx_start[] __asm__(COLO_SYM(colo_ctx_start));
++
++void colo_ctx_make(ColoCtx* c, gptr stack, u32 size, void (*fn)(void*), void* arg)
++{
++    uintptr_t top = ((uintptr_t)G(stack) + size) & ~(uintptr_t)15;
++    u64* sp = (u64*)(top - 160);
++    memset(sp, 0, 160);
++    sp[0] = (u64)(uintptr_t)fn;                 /* x19 */
++    sp[1] = (u64)(uintptr_t)arg;                /* x20 */
++    sp[11] = (u64)(uintptr_t)colo_ctx_start;    /* x30: the first switch's return */
++    c->sp = sp;
++}
++#endif
++#endif
+diff --git a/host/ctx_arm64.h b/host/ctx_arm64.h
+new file mode 100644
+index 0000000..f772bc7
+--- /dev/null
++++ b/host/ctx_arm64.h
+@@ -0,0 +1,32 @@
++/* The arm64 coroutine and low-stack pieces (ctx_arm64.c).
++ *
++ * What win32.c and macos.c give their targets: the context the GS engine's cooperative threads
++ * switch through (gsthread.c: one ucontext per thread on Linux) and running a function on a stack
++ * below 4 GiB (os.c's boot thread). Bionic has no getcontext/makecontext/swapcontext, so the Linux
++ * path in gsthread.c cannot be used: NDK r29's <ucontext.h> is only <sys/ucontext.h>, which
++ * declares the struct a signal handler is given and none of those functions. The arm64
++ * implementation the Apple-silicon port has (host/macos.c:110-213) does the same job with
++ * hand-written assembly, and AAPCS64 is AAPCS64: Android uses it from ctx_arm64.c. */
++#ifndef COLO_CTX_ARM64_H
++#define COLO_CTX_ARM64_H
++#include "colo.h"
++#if defined(__aarch64__) && defined(__ANDROID__)
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/* a coroutine context: its saved stack pointer */
++typedef struct { void* sp; } ColoCtx;
++void colo_ctx_make(ColoCtx* c, gptr stack, u32 size, void (*fn)(void*), void* arg);
++void colo_ctx_swap(ColoCtx* from, ColoCtx* to);
++
++/* run fn(arg) on another stack (below 4 GiB, from colo_low_alloc) and return its result */
++void* colo_run_on_stack(gptr stack, u32 size, void* (*fn)(void*), void* arg);
++/* leave the stack of colo_run_on_stack's (instead of pthread_exit) */
++void colo_thread_exit(void) __attribute__((noreturn));
++
++#ifdef __cplusplus
++}
++#endif
++#endif
++#endif
+diff --git a/host/gsthread.c b/host/gsthread.c
+index 1f01701..8fdefdb 100644
+--- a/host/gsthread.c
++++ b/host/gsthread.c
+@@ -4,8 +4,10 @@
+  * resumes the context at lbl_8047AC20 until the thread yields, and the context block
+  * carries the thread's entry (+0x80), the return address of the entry (+0x84), its
+  * first three word arguments (+0x0C, +0x10, +0x14) and the two words passed back and
+- * forth on a switch (+0x0C, +0x14). Here every thread gets a ucontext with its own
+- * stack below 4 GiB.
++ * forth on a switch (+0x0C, +0x14). Here every thread gets a context with its own
++ * stack below 4 GiB: a ucontext on Linux, and on Windows, macOS and Android the
++ * hand-written arm64/x86 one (win32.c, macos.c, ctx_arm64.c) — bionic has no ucontext
++ * routines at all.
+  *
+  * A stack belongs to a slot of the game's thread pool (lbl_8047AC00 holds the running
+  * one), not to a context: the game has 20 slots (GSthread(0x14)), while each new thread
+@@ -20,6 +22,14 @@
+ #define COLO_CTX 1
+ typedef ColoCtx CoCtx;
+ #define swapcontext(from, to) colo_ctx_swap((from), (to))
++#elif defined(__ANDROID__) && defined(__aarch64__)
++/* Android: bionic has no getcontext / makecontext / swapcontext at all (NDK r29's <ucontext.h>
++ * is only <sys/ucontext.h>, the struct a signal handler gets), so the arm64 context macOS has
++ * (ctx_arm64.c, taken from macos.c) is the one every Android build uses */
++#include "ctx_arm64.h"
++#define COLO_CTX 1
++typedef ColoCtx CoCtx;
++#define swapcontext(from, to) colo_ctx_swap((from), (to))
+ #else
+ #include <ucontext.h>
+ typedef ucontext_t CoCtx;
+diff --git a/host/main.c b/host/main.c
+index 8c81b73..df3a944 100644
+--- a/host/main.c
++++ b/host/main.c
+@@ -22,8 +22,10 @@
+ #else
+ #include <ucontext.h>
+ #include <sys/mman.h>
++#ifndef __ANDROID__
+ #include <sys/prctl.h>
+ #endif
++#endif
+ 
+ static const char* disc_path;
+ int colo_argc; char** colo_argv;
+@@ -163,40 +165,59 @@ static void on_signal(int sig, siginfo_t* si, void* uc)
+     colo_crash_signal(sig, si, uc);   /* crash.c: the report, then exit */
+ }
+ 
+-#include <execinfo.h>
+ #include <dlfcn.h>
+ void colo_print_addr(void* a)
+ {
+     Dl_info i; if (dladdr(a, &i) && i.dli_sname) colo_log("%s+0x%lx\n", i.dli_sname, (long)((char*)a - (char*)i.dli_saddr)); else colo_log("%p\n", a);
+ }
++#ifdef __ANDROID__
++/* bionic has no <execinfo.h> (it has dladdr, above): a crash report names the code address, which
++ * addr2line -f -e libcolosseum.so reads, and no call chain */
++void colo_backtrace(void)
++{
++    colo_log("(no backtrace on Android: bionic has no <execinfo.h>)\n");
++}
++#else
++#include <execinfo.h>
+ void colo_backtrace(void)
+ {
+     void* bt[64]; int n = backtrace(bt, 64);
+     backtrace_symbols_fd(bt, n, 2);
+ }
+ #endif
++#endif
+ 
+ static const char* find_disc(void)
+ {
+     const char* e = getenv("COLO_DISC");
+     if (e) return e;
+     if (colo_bundle_find("disc.iso", NULL, NULL)) return "bundle:disc.iso";   /* a standalone executable */
++#ifdef __ANDROID__
++    /* an app has no working directory to look in: the disc is where the activity put it, in the
++     * app's internal storage (android_main.c: only SDL knows that path) */
++    return colo_android_disc();
++#else
+     static const char* cands[] = {"rom/GC6E01.iso", "rom/Pokemon Colosseum (USA).iso", "../rom/Pokemon Colosseum (USA).iso", NULL};
+     for (int i = 0; cands[i]; i++) if (access(cands[i], R_OK) == 0) return cands[i];
+     return NULL;
++#endif
+ }
+ 
+ int colo_host_main(int argc, char** argv)
+ {
+ #ifdef _WIN32
+     colo_win32_init();
+-#elif !defined(__APPLE__)
++#elif !defined(__APPLE__) && !defined(__ANDROID__)
+     if (getenv("COLO_PTRACE")) prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);   /* debugging: let gdb -p attach */
+ #endif
+     colo_argc = argc; colo_argv = argv;
+     disc_path = argc > 1 && argv[1][0] != '-' ? argv[1] : find_disc();
+     if (!disc_path || !colo_disc_open(disc_path)) {
++#ifdef __ANDROID__
++        fprintf(stderr, "Pokemon Colosseum (GC6E01) disc image needed: set COLO_DISC, or copy it to the app's internal storage as disc.iso\n");
++#else
+         fprintf(stderr, "Pokemon Colosseum (GC6E01) disc image needed: pass its path, set COLO_DISC, or put it in rom/\n");
++#endif
+         return 1;
+     }
+ #ifdef _WIN32
+@@ -257,7 +278,9 @@ int colo_host_main(int argc, char** argv)
+     return 0;
+ }
+ 
+-int main(int argc, char** argv)
++/* The boot sequence, without main(): every target's entry point is a few lines around this (main()
++ * below on the desktop; android_main.c's SDL_main on Android, where the activity owns the process). */
++int colo_boot(int argc, char** argv)
+ {
+ #ifdef __APPLE__
+     colo_macos_load_game();   /* the game's code and data (macos.c): before anything calls them */
+@@ -298,6 +321,10 @@ int main(int argc, char** argv)
+     return colo_host_main(argc, argv);
+ }
+ 
++#ifndef __ANDROID__   /* android_main.c: SDL_main, which the activity's thread calls */
++int main(int argc, char** argv) { return colo_boot(argc, argv); }
++#endif
++
+ /* leftover game data with pointers was emitted little-endian; make it big-endian */
+ #ifdef _WIN32
+ /* the game objects' table is .rdata$colo_fixups_m (tools/coffasm.py): the linker sorts it
+diff --git a/tools/befix.py b/tools/befix.py
+index ffb4b85..69971f3 100755
+--- a/tools/befix.py
++++ b/tools/befix.py
+@@ -957,7 +957,12 @@ def _w_value(arg):
+ FLT = ('float', 'double')
+ ARM64_TRIPLE = 'arm64-apple-macos11.0-elf'
+ ARM64_LAYOUT = 'e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32'
+-COLO_BASE = 1 << 40
++sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++import colo_base
++# the window's host base, per target: 1 TiB on macOS arm64, 8 GiB on Android (39-bit user address
++# space). host/colo.h's COLO_BASE and the image's --image-base are the same number.
++COLO_BASE = colo_base.COLO_BASE
++if args.arm64: colo_base.check_header()
+ # what is truly variadic, with the number of named parameters: the game's own functions (a unit may
+ # see them through a declaration without `...`) and the host's that game code may see unprototyped
+ ARM64_VARIADIC = {'_vmThreadCreate': 6, 'cmsRunSync': 2, 'fn_800060F0': 3, 'fn_80006378': 2, 'fn_80029FAC': 4, 'fn_8002A0B8': 4,
+diff --git a/tools/colo_base.py b/tools/colo_base.py
+new file mode 100644
+index 0000000..0cd849a
+--- /dev/null
++++ b/tools/colo_base.py
+@@ -0,0 +1,93 @@
++"""COLO_BASE: the host address the guest's 4 GiB window starts at, in one place.
++
++Three things have to agree on this number, or the game is built for one address space and linked
++into another:
++
++* host/colo.h's COLO_BASE -- G()/GA() and every host address that names game data;
++* tools/befix.py's --arm64 pass, which turns a game pointer into a host pointer by or-ing the base
++  into it, so the value is baked into the IR of every rewritten unit (and into its object);
++* the --image-base the game image is linked at, which is COLO_BASE + 0x20000000 (the image's own
++  link address is 0x20000000 in the game's addresses): tools/link_macos.py takes it from here, and
++  the Android image link will too.
++
++macOS arm64 uses 1 TiB, far above anything the system maps. Android cannot: an arm64 Android
++process has a 39-bit user address space (512 GiB), and 1 TiB is not a mappable address there. 8 GiB
++leaves room for the window itself, the three MEM1 mirrors around it (host/main.c) and the image --
++the highest address any of them uses is COLO_BASE + 0x102000000, about 12.1 GiB -- and stays below
++where linkers and ART take their anonymous mappings from.
++"""
++import os
++import re
++import sys
++
++COLO_HEADER = 'host/colo.h'
++
++
++def target():
++    return os.environ.get('COLO_TARGET') or ('windows' if sys.platform in ('win32', 'cygwin', 'msys') else 'linux')
++
++
++ANDROID = target() == 'android'
++# 8 GiB on Android; 1 TiB for native Apple silicon (unused by the x86 hosts, whose window is at 0)
++COLO_BASE = 1 << 33 if ANDROID else 1 << 40
++IMAGE_BASE = COLO_BASE + 0x20000000
++
++# the macros the compiler would have defined, per target: what host/colo.h's branches test
++DEFS = {'android': {'__ANDROID__', '__aarch64__', '__linux__'}, 'macos': {'__APPLE__', '__aarch64__'}}
++
++
++def _cond(expr, defs):
++    """`defined(A) && defined(B)` and the like, from host/colo.h's branches"""
++    py = re.sub(r'defined\s*\(\s*(\w+)\s*\)', lambda m: '1' if m.group(1) in defs else '0', expr)
++    if not re.fullmatch(r'[0-9()&|! \t]+', py):
++        raise SystemExit('tools/colo_base.py: cannot read this #if: %s' % expr)
++    return bool(eval(py.replace('&&', ' and ').replace('||', ' or ').replace('!', ' not '), {'__builtins__': {}}, {}))
++
++
++def header_value(mode, port_dir=None):
++    """the COLO_BASE host/colo.h defines for that target, or None if the file is not there"""
++    port_dir = port_dir or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
++    try:
++        lines = open(os.path.join(port_dir, COLO_HEADER)).read().splitlines()
++    except OSError:
++        return None
++    stack = []   # per open #if: [this branch is taken, some branch was taken]
++    for line in lines:
++        s = line.strip()
++        m = re.match(r'#\s*(ifdef|ifndef|if|elif|else|endif)\b(.*)', s)
++        if m:
++            kw, rest = m.group(1), m.group(2).strip()
++            if kw in ('if', 'ifdef', 'ifndef'):
++                taken = (rest in DEFS[mode]) if kw == 'ifdef' else (rest not in DEFS[mode]) if kw == 'ifndef' else _cond(rest, DEFS[mode])
++                stack.append([taken, taken])
++            elif kw == 'elif':
++                taken = not stack[-1][1] and _cond(rest, DEFS[mode])
++                stack[-1] = [taken, stack[-1][1] or taken]
++            elif kw == 'else':
++                taken = not stack[-1][1]
++                stack[-1] = [taken, True]
++            else:
++                stack.pop()
++            continue
++        m = re.match(r'#\s*define\s+COLO_BASE\s+(0[xX][0-9A-Fa-f]+|\d+)', s)
++        if m and all(b[0] for b in stack):
++            return int(m.group(1), 0)
++    return None
++
++
++def check_header(mode=None, port_dir=None):
++    """host/colo.h must define COLO_BASE as this module's value for this target.
++
++    Runs before the arm64 pass bakes the number into the IR: a header that was moved and a Python
++    that was not would otherwise produce a game image whose every pointer is 1 TiB off."""
++    mode = mode or ('android' if ANDROID else 'macos')
++    v = header_value(mode, port_dir)
++    if v is not None and v != COLO_BASE:
++        raise SystemExit('%s: COLO_BASE is %#x for %s but tools/colo_base.py says %#x (COLO_TARGET=%s)'
++                         % (COLO_HEADER, v, mode, COLO_BASE, target()))
++
++
++if __name__ == '__main__':
++    port = os.environ.get('COLO_PORT') or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
++    check_header(port_dir=port)
++    print('COLO_TARGET=%s  COLO_BASE=%#x  image base=%#x  host/colo.h agrees' % (target(), COLO_BASE, IMAGE_BASE))
+diff --git a/tools/link_macos.py b/tools/link_macos.py
+index bbf9ce5..9f1b972 100644
+--- a/tools/link_macos.py
++++ b/tools/link_macos.py
+@@ -18,6 +18,8 @@ host/macos.c maps it at startup. Between the two:
+   constructor list. On arm64 a call cannot reach the image, so a function is a small jump to it.
+ """
+ import os, re, shutil, subprocess, sys
++sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++import colo_base
+ 
+ 
+ def link(g):
+@@ -28,7 +30,7 @@ def link(g):
+     OBJCOPY, NM, LLD, sh = g['OBJCOPY'], g['NM'], g['LLD'], g['sh']
+     wrapped = re.findall(r'--wrap=(\w+)', g['WRAP'])
+     ARM64 = g['ARM64']
+-    BASE = 1 << 40 if ARM64 else 0   # COLO_BASE (host/colo.h)
++    BASE = colo_base.COLO_BASE if ARM64 else 0   # COLO_BASE (host/colo.h, tools/colo_base.py)
+     from concurrent.futures import ThreadPoolExecutor
+ 
+     def write_if_changed(path, text):
+-- 
+2.55.0
+

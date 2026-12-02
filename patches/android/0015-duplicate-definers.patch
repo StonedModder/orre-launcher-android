@@ -1,0 +1,52 @@
+From b567b2a9472366d73d836b5b72c140c39a5b4b4b Mon Sep 17 00:00:00 2001
+From: ItsDeidara <itsdeidara@users.noreply.github.com>
+Date: Mon, 9 Nov 2026 11:40:03 -0500
+Subject: [PATCH] link: name the real duplicate definers, all inside the game
+ object set
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+My previous note said the duplicates were renderer-vs-game. They are not: GStextureGetGXformat is
+defined by three game units, fn_80012858 and fn_800D6A80 by two each, colo_GSlogWrite by gs_log.o
+and host/sdk.c. Excluding the 204 *_candidate_* units was tried and made it worse — that unmasks
+pokemonGetSex, pokemonCheckRare, sinf and cosf — so the choice of body is per-symbol work that has
+not been done. The flag stays and the table is in the comment.
+---
+ tools/link.py | 20 +++++++++++++-------
+ 1 file changed, 13 insertions(+), 7 deletions(-)
+
+diff --git a/tools/link.py b/tools/link.py
+index 8cc83fe..e79476c 100644
+--- a/tools/link.py
++++ b/tools/link.py
+@@ -411,13 +411,19 @@ elif ANDROID:
+     if os.environ.get('COLO_ANDROID_EXE'):
+         raise SystemExit('COLO_ANDROID_EXE=1 builds a non-PIE image, which Android refuses to run '
+                          '(measured on the Thor). Unset it; the shared object is the only shape.')
+-    # --allow-multiple-definition is load-bearing here, and not a convenience: the renderer
+-    # (libsms_gx.a, linked whole so its self-registering constructors survive) defines four symbols
+-    # the game or host also define — colo_GSlogWrite, GStextureGetGXformat, fn_80012858, fn_800D6A80.
+-    # Removing the flag fails the link on exactly those. Deciding which definition should win is
+-    # real work, and until it is done the flag stays with this note rather than silently choosing.
+-    # It is a candidate cause for the glslang initialiser crash: a mis-bound symbol would explain a
+-    # null dereference nothing in that dependency can reach.
++    # --allow-multiple-definition is load-bearing, and the duplicates are *inside the game object
++    # set*, not between libraries — which I first recorded wrongly. Actual definers:
++    #
++    #   GStextureGetGXformat  gs_texture_getters_exact_800EF3E0.o, gs_texture_candidate_800EF5FC.o,
++    #                         gs_texture_exact_800EFD14.o
++    #   fn_80012858           gs_range_candidate_80012858.o, gs_range_80011EA4.o
++    #   fn_800D6A80           gs_gfx_exact_800D6A00.o, gs_gfx_candidate_800D67BC.o
++    #   colo_GSlogWrite       gs_log.o, host/sdk.c.o
++    #
++    # The decomp's split step emits overlapping units for functions whose boundaries it is unsure
++    # about, and they all reach the link. Dropping the *_candidate_* ones does not settle it — it
++    # merely uncovers pokemonGetSex, pokemonCheckRare, sinf and cosf — so the choice of body is a
++    # real decision per symbol and is not made here. The flag stays, with the definers named.
+     cmd = HOSTCXX + ['-shared', '-o', out, '-Wl,--allow-multiple-definition',
+            '-Wl,--no-as-needed', '-Wl,--defsym=main=SDL_main', '-Wl,-soname,libsms_port.so', WRAP] + host_objs + gen_objs + objs + GX_LIBS + \
+           [L + '/syms.ld', B + '/sms_gx/_sdl2-build/libSDL2.a',
+-- 
+2.55.0
+
