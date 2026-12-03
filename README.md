@@ -170,8 +170,25 @@ export ORRE_KEYSTORE=/path/to/release.jks ORRE_KEY_ALIAS=orre \
 adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 
-Requires Android 11 (API 30) or newer on a 64-bit device that also runs 32-bit code
-(`armeabi-v7a`, which every 64-bit ARM Android device does). Playing needs a build that includes
+Requires Android 11 (API 30) or newer **on a device whose Android build still provides 32-bit ARM
+(`armeabi-v7a`)**. That is the hard requirement and it excludes a lot of current hardware: the game
+core is a 32-bit (ILP32) build, because the retail structures hold 32-bit pointers
+([docs/NATIVE-PORT.md](docs/NATIVE-PORT.md)), so this APK contains no `arm64-v8a` code and cannot be
+installed on a 64-bit-only device. Arm dropped 32-bit cores with the Cortex-X4/A720 generation, so
+every Snapdragon 8 Gen 3 and later — including Samsung's Galaxy S24 series and newer — refuses this
+APK at install time with an instant "App not installed" (`INSTALL_FAILED_NO_MATCHING_ABIS`).
+
+Check before downloading:
+
+```bash
+adb shell getprop ro.product.cpu.abilist32    # must list armeabi-v7a; empty means 64-bit only
+```
+
+Without a terminal, look for `armeabi-v7a` in any "supported ABIs" system-info app. The AYN Thor and
+other dual-screen handhelds report `armeabi-v7a,armeabi` and work; current Samsung flagships do not.
+An arm64 build is a data-layout port, not a build flag — see the note in `docs/PROGRESS.md`.
+
+Playing needs a build that includes
 the native port (`libsms_port.so` in `app/src/main/jniLibs/armeabi-v7a/`, plus its `port.json`
 metadata); without it the app explains exactly what is missing. The core is not committed — it is
 built from the decompilation port, which needs `main.dol` from a disc you own.
