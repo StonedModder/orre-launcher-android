@@ -213,44 +213,71 @@ Note for anyone repeating this: `disc.js` lowercases FST names (line 160) and th
 `S1_shop_1F.fsys` *and* `s1_out.fsys`; the extractor therefore re-walks the FST preserving case, and
 lowercase hardlink aliases exist for the names that differ only in case.
 
-### arm64: the game units compile; the toolchain around them is not done
+### arm64: the game core now builds, links and is packaged
 
-**Corrected 2026-12-03 — the earlier claim below was wrong.** Rebuilding all units with
-`COLO_ANDROID_ABI=arm64` compiles **cleanly**: 1031 objects, all `ELF64` / `Machine: AArch64`,
-including `gs_pokemon_summary_exact_800178EC.o`, with **0 failed units and 0 error messages**.
+**Updated 2026-12-03 — the blockers below are resolved.** The arm64 core builds and links, and the
+launcher packages both ABIs.
 
-```bash
-rm -rf build/obj/game
-COLO_ANDROID_ABI=arm64 python3 -c "import sys; sys.path.insert(0,'tools'); \
-  from tools import colo_cycle as c; env=c.build_env(); env['COLO_ANDROID_ABI']='arm64'; \
-  c.stage_build(env, 8)"
+| Was | Now |
+|---|---|
+| `va_armv7.rewrite_va_args` applied to every Android ABI | armv7 only; AAPCS64 gets `tools/va_arm64.py` |
+| renderer/SDL2/mGBA were armeabi-v7a only | each has an `arm64-v8a` configure under `build/` |
+| `LOAD align: 0x1000` | `0x4000` on both cores and both companions |
+| launcher: `abiFilters += "armeabi-v7a"` | `listOf("armeabi-v7a", "arm64-v8a")` |
+| runtime verification | **still none** — see below |
+
+**Variadic arguments** were the real defect, and worse than "wrong steps". The units are compiled
+to x86-64 IR and lowered for the target, so each `va_arg` is System V's five-block sequence reading
+a `gp_offset` as a pointer. AAPCS64 has no such arrangement: it keeps integer and floating-point
+arguments in two independent streams whose save areas sit at **no fixed offset** from each other —
+in `GSlogVPrintf` the backend put the FP area *before* the GP one, so no single `reg_save_area`
+base addresses both. And because the module declared x86's 16-byte `va_list` while the backend
+writes AArch64's 32 bytes, `va_start` overran the alloca by 12 bytes and the last store landed on
+the saved frame pointer:
+
+```
+stp x8, x9, [x29, #-24]   ; va_list at x29-24, a 16-byte alloca
+str w8,    [x29]          ; 24 bytes past its start — saved x29
 ```
 
-Two reasons the old conclusion was wrong:
+`tools/befix.py` now declares the real `{ptr,ptr,ptr,i32,i32}`, `tools/va_arm64.py` turns each site
+into a helper call, and `host/colo_va.c` implements the two streams (`gr_offs`/`gr_top`,
+`vr_offs`/`vr_top`, shared stack cursor). Verified on disassembly: `colo_va_gp` tests `gr_offs`,
+reads `gr_top + gr_offs` advancing by 8, and `colo_va_fp` does the same from `vr_top` advancing by
+16.
 
-- Guest addresses are `u32` (`typedef u32 gptr` in `host/colo.h`), so structures carrying *guest*
-  pointers keep their retail layout on LP64. Only host-side `void*`/function-pointer fields grow.
-- There is exactly **one** `_size_check` in the whole decompilation (`gs_pokemon_summary.c:178`),
-  not a pervasive wall, and it does not fire in this configuration.
+**The armv7 core is provably untouched.** `-z,max-page-size=16384` moves segment layout, so the
+whole-file hash changes, but `.text` is **byte-identical** to the shipping binary across all
+5,432,428 bytes (`llvm-objcopy -j .text` on both, `cmp` finds 0 differences).
 
-What is still missing for a shippable arm64 core — **it does not link or run yet**:
+```bash
+# arm64 core
+COLO_ANDROID_ABI=arm64 python3 -I tools/link.py
+# arm64 renderer + SDL2 + mGBA (once, or when their sources change)
+cmake -S ext/sms_gx -B build/sms_gx_android_arm64 \
+  -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 \
+  -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSMS_GX_VULKAN=OFF -DSMS_GX_METAL=OFF \
+  -DSMS_GX_SDL2_BUNDLED=ON -DSDL2_DISABLE_INSTALL=ON && cmake --build build/sms_gx_android_arm64 -j8
+cmake -S ext/gba_link -B build/gba_link_arm64 \
+  -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 && cmake --build build/gba_link_arm64 -j8
+```
 
-1. **Varargs are miscompiled.** `tools/cc_unit.py:117` applies `va_armv7.rewrite_va_args` for every
-   Android ABI, not just armv7. That rewrites the IR's x86-64 `__va_list_tag` access into AAPCS32
-   (armv7) pointer-walking form. AAPCS64 `va_list` is a different structure, so an arm64 build
-   compiles and then reads garbage on the first variadic call (`GSlogFormat`,
-   `HSD_SetInitParameter` — the crash class `va_armv7.py` was written to fix). Gate the rewrite on
-   `ANDROID_ABI == 'armv7'` and add an AAPCS64 equivalent.
-2. **The renderer and SDL2 have no arm64 build** in `build/sms_gx_android/`, which `tools/link.py`
-   consumes; link fails on `incompatible with armelf_linux_eabi` for any stale object set.
-3. **16 KB page alignment.** Both shipped `.so` files have `LOAD align: 0x1000`. Android 15+ devices
-   with 16 KB pages need `0x4000` (`-Wl,-z,max-page-size=16384`). `zipalign -P` needs build-tools 35+.
-4. **Launcher wiring**: `ndk { abiFilters += "armeabi-v7a" }`, and `core/install/ElfAbi.kt` currently
-   expects `EM_ARM`/`ELFCLASS32`.
-5. **Runtime verification** — none has been done for arm64.
+**A stale-object trap, measured twice.** `ninja` does not track `COLO_ANDROID_ABI`, so switching
+ABIs leaves the *other* ABI's objects in place and the link fails with `incompatible with
+armelf_linux_eabi` (or `aarch64linux`). Clear every ABI-sensitive tree first:
 
-The 32-bit target remains the shipping one. Why it is the shipping one today, and the original
-(now-superseded) reasoning:
+```bash
+rm -rf build/obj/game build/obj/hsd build/obj/musyx build/obj/port build/obj/rel build/obj/dolphin
+rm -f build/host/*.o
+```
+
+**Still not verified: arm64 at runtime.** Everything above is compilation, linking and static
+inspection. No arm64 build has been installed or run on a device. The Thor was off-network during
+this work, so the honest status is *built and packaged, unproven*. The specific risks left are the
+39-bit address space on Android (the 1 TiB `COLO_BASE` used by native Apple silicon cannot fit; the
+Android base is 8 GiB for that reason) and any latently 32-bit assumption in the host layer.
 
 The port builds its 1,627 units for `x86_64-linux-gnux32` — an **ILP32** ABI — because the game's
 structures hold 32-bit pointers. arm64 Android is LP64, and the original claim was that the first
@@ -267,10 +294,11 @@ function pointer (`SummaryPageDrawFn drawPage`) and a `void* drawHandler`, which
 expected to break — but `sSummaryPageEntries` is a host-defined table, so it stays internally
 consistent.
 
-And the device supports 32-bit — `adb shell getprop ro.product.cpu.abilist32` on the Thor returns
-`armeabi-v7a,armeabi` (`abilist64` is `arm64-v8a`, Android 13). **The Android target for the game is
-`armeabi-v7a`, not `arm64-v8a`**: 32-bit pointers make the retail layouts match by construction.
-That is no longer a claim about feasibility — it is a statement about what is finished.
+The Thor reports `ro.product.cpu.abilist32 = armeabi-v7a,armeabi` and `abilist64 = arm64-v8a`, so it
+runs either. armeabi-v7a remains the ABI everything was verified in, and 32-bit pointers make the
+retail layouts match by construction; arm64-v8a exists so 64-bit-only devices can install at all.
+That is a statement about packaging, not about runtime verification — see "Still not verified"
+above.
 
 Consequences, in order:
 
