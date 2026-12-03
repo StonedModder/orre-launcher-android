@@ -1,10 +1,14 @@
 <!-- unleashedapi -->
 <p align="center">
   <a href="https://unleashedapi.com/?utm_source=github&utm_medium=readme&utm_campaign=stonedmodder&utm_content=orre-launcher-android">
-    <img src="https://raw.githubusercontent.com/StonedModder/unleashedapi/main/assets/banner-slim.png" alt="Made with UnleashedAPI — uncensored openAI compatible API. Free to start." width="100%">
+    <img src="docs/media/made-with-unleashedapi.png" alt="Built with UnleashedAPI — uncensored, OpenAI-compatible models. Free to start, no prompt logging. Scan the code or visit unleashedapi.com." width="100%">
   </a><br>
   <a href="https://unleashedapi.com/?utm_source=github&utm_medium=readme&utm_campaign=stonedmodder&utm_content=orre-launcher-android"><strong>Made with UnleashedAPI</strong></a> — uncensored openAI compatible models. Free to start, no prompt logging.<br>
   <sub>Orre Launcher for Android was made with <a href="https://unleashedapi.com/?utm_source=github&utm_medium=readme&utm_campaign=stonedmodder&utm_content=orre-launcher-android">UnleashedAPI</a>.</sub>
+</p>
+
+<p align="center">
+  <img src="docs/media/hero-banner.png" alt="Orre Launcher for Android — Pokémon Colosseum running natively on an AYN Thor, with the Orre Companion panel on the bottom screen." width="100%">
 </p>
 
 # Orre Launcher for Android
@@ -37,6 +41,20 @@ image you made from your own North American Pokémon Colosseum disc (GC6E01, rev
 This is an unofficial fan project, not affiliated with Nintendo, Creatures, GAME FREAK or The
 Pokémon Company. The launcher it ports is MIT-licensed; this port keeps that licence and credits
 the original authors.
+
+## Trailer
+
+<p align="center">
+  <a href="docs/media/orre-launcher-thor.mp4">
+    <img src="docs/media/trailer-poster.png" alt="Play the trailer — 37 seconds, captured on an AYN Thor." width="100%">
+  </a>
+</p>
+
+37 seconds, 1920×1080, no sound. Every frame is a capture off a real AYN Thor over ADB —
+the top display and the bottom panel were recorded at the same time, so the panel you see
+beside the game is the panel that was running with it. The title card, the end card and the
+captions are the only drawn images. Source file:
+[`docs/media/orre-launcher-thor.mp4`](docs/media/orre-launcher-thor.mp4).
 
 ## What it does on Android
 
@@ -72,6 +90,47 @@ What this build does **not** do, and says so in the app: emulate GameCube hardwa
 on the phone itself, team-builder/randomizer patches (they write into a built port), online rooms,
 Add to Steam, automatic updates. Those remain desktop-launcher features or need a core that this
 build does not carry.
+
+## Feature checklist
+
+What works today on an AYN Thor, and what does not. Nothing in the "not yet" column is
+scheduled; it is there so the list is honest about the gap between this build and the desktop
+launcher.
+
+<p align="center">
+  <img src="docs/media/feature-matrix.png" alt="Feature checklist: 17 supported, 2 partial, 5 not yet." width="100%">
+</p>
+
+The three that get asked about most: **Pokémon XD is not supported**, the bag panel is
+**display-only** (you cannot use an item from the second screen), and the Orre map is
+**view-only** (there is no tap-to-travel). The panel reads the running game; it does not
+drive it.
+
+## Screenshots from an AYN Thor
+
+Captured over ADB from the real device with the native port running — not the emulator set
+in [`docs/screenshots/thor/`](docs/screenshots/thor/). Each display was grabbed at its own
+physical id, so the bottom panel is the panel the game was actually driving. See
+[`docs/screenshots/README.md`](docs/screenshots/README.md) for the capture method.
+
+| | |
+| --- | --- |
+| <img src="docs/screenshots/thor-native/COMPANION-party.png" alt="Party panel: Espeon and Umbreon at level 100, Phenac City, wallet." width="420"> | <img src="docs/screenshots/thor-native/COMPANION-bag.png" alt="Bag panel: all pockets, 131 items, paged." width="420"> |
+| **Party** — sprites, levels, HP, location and wallet | **Bag** — every pocket, 131 items, paged |
+| <img src="docs/screenshots/thor-native/COMPANION-map.png" alt="Orre region map with zoom controls." width="420"> | <img src="docs/screenshots/thor-native/COMPANION-menu.png" alt="Play Tools: fast-forward, boost rate, L+R button, skip movies, battle animations, quick moves, quick status, show FPS, save anywhere." width="420"> |
+| **Map** — the disc's own Orre map, with zoom | **Play Tools** — the whole menu, as it ships |
+
+<p align="center">
+  <img src="docs/screenshots/thor-native/LAUNCHER-both-screens.png" alt="Both Thor screens side by side: the launcher on top, the companion on the bottom." width="100%">
+</p>
+
+Also in that folder: [`GAME-title.png`](docs/screenshots/thor-native/GAME-title.png) and
+[`GAME-field.png`](docs/screenshots/thor-native/GAME-field.png) (the retail title and the
+field at speed), [`LAUNCHER-top.png`](docs/screenshots/thor-native/LAUNCHER-top.png) and
+[`LAUNCHER-bottom.png`](docs/screenshots/thor-native/LAUNCHER-bottom.png) (both displays
+before Play), and
+[`COMPANION-launcher.png`](docs/screenshots/thor-native/COMPANION-launcher.png) (the panel's
+idle state).
 
 ## The native core
 
@@ -143,6 +202,8 @@ builds without Node. Rebuilding it requires Node 20+ and records the upstream fi
 | `web/` | vendored upstream JS parsing modules, host page, esbuild, headless tests |
 | `port/` | the Android core delta: patches against the port tree, the tests that prove them, and the write-up of the four defects that took the title from black to 60 FPS |
 | `docs/` | port plan, bridge contract, dual-screen design, progress log |
+| `docs/media/` | trailer, hero banner, feature checklist |
+| `docs/screenshots/thor-native/` | captures off a real AYN Thor with the native port running |
 
 ## Evidence
 
@@ -154,11 +215,18 @@ Every claim here is meant to be checkable from the repo:
   path, not an exception.
 - **Layout** — `docs/screenshots/wide/wide-vs-single.png`: the same window in both frames, produced
   by pressing F11, with the app's own log recording each transition.
-- **Dual screen** — `docs/screenshots/dual/stacked.png` (the Thor's clamshell shape) and
-  `side-by-side.png`, composited by `tools/dual-shot.sh` from a live main window plus the panel
-  capturing itself with `PixelCopy`. **These two were captured before the native-port correction**
-  and still show the old "Play in … Emulator" wording: they are proof that the two-display capture
-  path works, not of the current copy. Re-shooting them is an open item in `docs/PROGRESS.md`.
+- **Dual screen, on the device** — `docs/screenshots/thor-native/` and
+  `docs/media/orre-launcher-thor.mp4` are captures off a real AYN Thor with the native port
+  running, taken per physical display id, so the game and the panel in any one frame were live
+  together. The companion values are checkable against the app's own log line
+  (`Posted 1240x1080: … party=2 items=131 fps=60 hz=60`), which is what the party and bag
+  panels in those shots show.
+- **Dual screen, on the emulator** — `docs/screenshots/dual/stacked.png` and `side-by-side.png`,
+  composited by `tools/dual-shot.sh` from a live main window plus the panel capturing itself with
+  `PixelCopy`. **These two were captured before the native-port correction** and still show the
+  old "Play in … Emulator" wording: they prove the two-display capture path works on an emulator,
+  not the current copy. The `thor-native/` set above is the one to read for current copy;
+  re-shooting the emulator pair is still an open item in `docs/PROGRESS.md`.
 - **Disc, saves, textures** — `./gradlew :app:connectedDebugAndroidTest` on an Android 34 emulator:
   CISO validation, banner decode, truncated-image rejection, `.gci` import, SAF read/metadata/grant.
 - **Unit behaviour** — `./gradlew :app:testDebugUnitTest` and `node web/test/run.mjs` for the
