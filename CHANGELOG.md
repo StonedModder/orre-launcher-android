@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.0.3 — 2026-12-03
+
+The game actually runs on arm64. Verified on an AYN Thor end to end: title screen, memory card read,
+main menu, CONTINUE, and into the 3D overworld — playable with the pad, no crashes. Both ABIs were
+run on hardware; the 32-bit core was forced with `pm install --abi armeabi-v7a` and reached the same
+overworld.
+
+### Fixed
+
+- **The arm64 core died before boot.** `PORT_GAME_LO` was 0 on Android aarch64 instead of the 8 GiB
+  `COLO_BASE`, so every 32-bit pointer store tripped `port_ptr_trap`.
+- **Host addresses in 32-bit guest slots.** This was the whole class of remaining crashes: a host
+  static or stack object whose address was narrowed to 32 bits, then rebased as `COLO_BASE | low32`
+  and read outside MEM1. Affected the movie loader's thread stacks, the musyx macro/curve/keymap
+  keys and sample record, the HSD `TevDesc`/`Chan`/`PEDesc`/`TexLODDesc` descriptors, the memory
+  card SHA-1 buffers, and the GS scratch pool. All now live in MEM1's tail as guest addresses.
+- **MEM1 tail layout is documented** in `host/colo.h`. The space above the game's arena is narrower
+  than `MEM1_MAPPED_SIZE` suggests: REL modules load at `0x81800000`, so nothing may be placed
+  there. The string pool and GS scratch pool were colliding with the guest statics.
+- **The launcher crashed on process restore.** `ShellRoute.all` was an eager `val`, so nested
+  `data object`s were still null while the enclosing class initialised. Now `by lazy`.
+- **Both screens stay landscape.** SDL was requesting `FULL_USER`; the activities are pinned to
+  `sensorLandscape`.
+
+### Changed
+
+- **Release builds no longer ship debug logging.** The per-call `maccmp`, `sndBSearch`,
+  `dataGetSample`, `GSthreadCreate` and `OSCreateThread` traces are gone, along with the
+  class-init chatter. Error-path diagnostics (`fn_80193828` null alloc, texture wrap-mode range,
+  rejected render mode) are kept.
+
 ## 0.0.2 — 2026-12-03
 
 The second screen becomes a real companion. Verified on an AYN Thor with a populated US Colosseum

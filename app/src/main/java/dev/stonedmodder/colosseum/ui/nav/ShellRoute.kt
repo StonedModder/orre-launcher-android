@@ -107,12 +107,25 @@ sealed interface ShellRoute {
         get() = SettingsPage.entries.firstOrNull { it.route === this }
 
     companion object {
-        /** Every route, in the order a reviewer would want to read them. */
-        val all: List<ShellRoute> = listOf(
-            Play, Saves, ManageGame,
-            Settings, Gameplay, Display, Graphics, Controls, Audio,
-            About, CrashReports, Changelog, Guide, Pokedex
-        )
+        /**
+         * Every route, in the order a reviewer would want to read them.
+         *
+         * Lazy on purpose. As an eager `val` this list is built inside `ShellRoute`'s own class
+         * initialisation, and reading the nested `data object`s from there re-enters their
+         * initialisation on the same thread — the JVM hands back the in-progress state, so the
+         * list can hold nulls. It only surfaced on the restore path, which is the one place
+         * `of()` is called before anything else has touched this class: a rotation or a process
+         * death left the launcher crashing on start with
+         * `ShellRoute.getKey() on a null object reference` at `of()` (ShellRoute.kt:118).
+         * Building the list on first access happens after initialisation has completed.
+         */
+        val all: List<ShellRoute> by lazy {
+            listOf(
+                Play, Saves, ManageGame,
+                Settings, Gameplay, Display, Graphics, Controls, Audio,
+                About, CrashReports, Changelog, Guide, Pokedex
+            )
+        }
 
         /** Restore form: the route for a saved [key], or null when the key is from an older build. */
         fun of(key: String?): ShellRoute? = all.firstOrNull { it.key == key }

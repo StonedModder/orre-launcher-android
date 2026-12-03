@@ -775,4 +775,23 @@ Also in this wave: `AUTO` layout is single-pane whenever a companion panel is li
 panel shows the newest save's trainer line, and the disc's banner/palette/sprites are extracted into
 `filesDir/art` for the panel's backdrop and sprite strip.
 
+## Orientation: both screens pinned landscape
 
+The launcher and the game were rendering portrait on the Thor — display 0 reported 1080x1920 at
+rotation 2, so the 4:3 title screen was letterboxed down the middle of the panel.
+
+Cause: nothing asked for landscape. The manifest had no `screenOrientation`, and SDL's
+`setOrientationBis` requests `FULL_USER` when it has no orientation hint, which defers to the
+device's rotation lock. A manifest entry alone is not enough because SDL calls
+`setRequestedOrientation()` after the activity exists and wins.
+
+Fix, both halves:
+- `screenOrientation="sensorLandscape"` on `MainActivity`, `SdlGameActivity` and `GameActivity`
+  (the pre-launch value, and what the launcher UI uses).
+- `SdlGameActivity.setOrientationBis` overridden to pin `SCREEN_ORIENTATION_SENSOR_LANDSCAPE`;
+  `SDLActivity` documents that method as overridable, so this is the intended seam.
+
+Verified on the Thor: display 0 override `real 1920x1080, app 1920x1865`, Screen-2
+`real 1240x1080, app 1240x1185`, both landscape; game screenshot 1920x1080 with the title screen
+filling the frame and no pillarboxing; launcher screenshot 1920x1080 with the rail on the left and
+upright text.

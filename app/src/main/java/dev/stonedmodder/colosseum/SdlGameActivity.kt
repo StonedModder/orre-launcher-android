@@ -32,6 +32,21 @@ open class SdlGameActivity : SDLActivity() {
      */
     override fun getArguments(): Array<String> = emptyArray()
 
+    /**
+     * The game is a 16:9 console title, so it always runs landscape.
+     *
+     * SDL's default path here asks for `FULL_USER` whenever it has no orientation hint, which
+     * defers to the device's rotation lock. On the Thor that left the surface portrait
+     * (measured: display 0 at 1080x1920, rotation 2) with the 4:3 image letterboxed down the
+     * middle. A manifest `screenOrientation` alone does not help because SDL calls
+     * setRequestedOrientation() after the activity is created and wins. SDLActivity documents this
+     * method as overridable, so pin landscape here and keep the manifest entry as the pre-launch
+     * value.
+     */
+    override fun setOrientationBis(width: Int, height: Int, resizable: Boolean, hint: String) {
+        setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE)
+    }
+
     /*
      * Lifecycle tracing. Plugging in a cable is reported to restart the game, and none of the
      * obvious causes fit: the activity already declares the usual configChanges, and backgrounding
