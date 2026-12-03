@@ -29,6 +29,43 @@ class SettingsStore(
     private val lock = Any()
     private val mutable = MutableStateFlow(read())
 
+    init {
+        migrateLegacyDefaults()
+    }
+
+    /**
+     * One-time migration for the redesigned library.
+     *
+     * The activity log used to default to **on**, so every profile written before that changed has
+     * `showLog: true` in its file — not because the player chose it, but because it was the default.
+     * Docked across the foot of the library that console takes the room the game tile's name and
+     * status need, which is exactly what made the tile look truncated.
+     *
+     * The stored value is therefore cleared once. The marker file is what keeps it to once: after
+     * this migration a player who turns the console back on has made a real choice, and [read] will
+     * respect it from then on. Migration is best-effort — a failure to write must never stop the app
+     * starting, so it falls through to the in-memory value either way.
+     */
+    private fun migrateLegacyDefaults() {
+        val directory = file.parentFile ?: return
+        val marker = File(directory, "showlog-default.migrated")
+        if (marker.exists()) return
+        synchronized(lock) {
+            if (mutable.value.showLog) {
+                val next = mutable.value.copy(showLog = false)
+                try {
+                    write(next)
+                } catch (_: java.io.IOException) {
+                }
+                mutable.value = next
+            }
+            runCatching {
+                if (!directory.isDirectory) directory.mkdirs()
+                marker.createNewFile()
+            }
+        }
+    }
+
     val state: StateFlow<Settings> = mutable.asStateFlow()
 
     val current: Settings get() = mutable.value

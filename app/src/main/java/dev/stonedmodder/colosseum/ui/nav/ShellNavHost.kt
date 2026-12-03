@@ -57,7 +57,10 @@ import dev.stonedmodder.colosseum.core.WideScreenMode
 import dev.stonedmodder.colosseum.ui.about.AboutDestination
 import dev.stonedmodder.colosseum.ui.about.AboutHost
 import dev.stonedmodder.colosseum.ui.guide.GuideScreen
-import dev.stonedmodder.colosseum.ui.main.PlayScreen
+import dev.stonedmodder.colosseum.ui.glass.GlassHome
+import dev.stonedmodder.colosseum.ui.glass.GlassRail
+import dev.stonedmodder.colosseum.ui.glass.GlassRoms
+import dev.stonedmodder.colosseum.ui.glass.GlassSection
 import dev.stonedmodder.colosseum.ui.main.SavesScreen
 import dev.stonedmodder.colosseum.ui.main.UIActions
 import dev.stonedmodder.colosseum.ui.main.WideScreen
@@ -154,10 +157,9 @@ fun ShellNavHost(
         ) { innerPadding ->
             Row(Modifier.fillMaxSize().padding(innerPadding)) {
                 if (spec.rail) {
-                    ShellNavigationRail(
-                        activeTab = navigator.activeTab,
-                        onSelect = navigator::selectTab,
-                        dense = spec.dense
+                    GlassShellRail(
+                        activeRoute = route,
+                        onSelect = navigator::selectTab
                     )
                 }
                 Column(Modifier.fillMaxSize()) {
@@ -237,7 +239,13 @@ fun ShellRouteHost(
 ) {
     val modifier = Modifier.fillMaxSize()
     when (route) {
-        ShellRoute.Play -> PlayScreen(state = state, actions = actions, wide = wide, modifier = modifier)
+        ShellRoute.Play -> GlassHome(
+            state = state,
+            actions = actions,
+            onOpenSettings = { onNavigate(ShellRoute.Settings) },
+            modifier = modifier
+        )
+        ShellRoute.Roms -> GlassRoms(state = state, actions = actions, modifier = modifier)
         ShellRoute.Saves -> SavesScreen(state = state, actions = actions, modifier = modifier)
         ShellRoute.Guide -> GuideScreen(
             state = state,
@@ -441,34 +449,37 @@ private fun LayoutChip(mode: WideScreenMode, onClick: () -> Unit, modifier: Modi
 }
 
 @Composable
-private fun ShellNavigationRail(activeTab: ShellTab?, onSelect: (ShellRoute) -> Unit, dense: Boolean) {
-    NavigationRail(
-        modifier = Modifier.fillMaxHeight(),
-        containerColor = MaterialTheme.colorScheme.surfaceContainer,
-        windowInsets = WindowInsets(0),
-        header = {
-            if (!dense) {
-                Text(
-                    "ORRE",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.6.sp,
-                    modifier = Modifier.padding(top = 12.dp, bottom = 4.dp)
-                )
-            }
-        }
-    ) {
-        ShellTab.entries.forEach { tab ->
-            NavigationRailItem(
-                selected = activeTab == tab,
-                onClick = { onSelect(tab.route) },
-                icon = { Icon(tab.icon, contentDescription = null) },
-                label = { Text(tab.label) },
-                alwaysShowLabel = true
-            )
-        }
-    }
+private fun GlassShellRail(activeRoute: ShellRoute?, onSelect: (ShellRoute) -> Unit) {
+    GlassRail(
+        current = glassSectionOf(activeRoute),
+        onSelect = { section -> onSelect(shellRouteOf(section)) }
+    )
+}
+
+/**
+ * Which rail row lights up for a route.
+ *
+ * Settings' sub-pages (Gameplay, Display, …) and the informational pages all belong to Settings, so
+ * the rail keeps pointing there while one is open — the same thing Fulldex does when a settings page
+ * is drawn over the library.
+ */
+private fun glassSectionOf(route: ShellRoute?): GlassSection = when (route) {
+    ShellRoute.Play, ShellRoute.Pokedex -> GlassSection.Home
+    ShellRoute.Roms -> GlassSection.Roms
+    ShellRoute.Saves -> GlassSection.Saves
+    ShellRoute.Guide -> GlassSection.Guide
+    ShellRoute.About, ShellRoute.Changelog, ShellRoute.CrashReports -> GlassSection.About
+    ShellRoute.ManageGame -> GlassSection.Settings
+    else -> GlassSection.Settings
+}
+
+private fun shellRouteOf(section: GlassSection): ShellRoute = when (section) {
+    GlassSection.Home -> ShellRoute.Play
+    GlassSection.Roms -> ShellRoute.Roms
+    GlassSection.Saves -> ShellRoute.Saves
+    GlassSection.Settings -> ShellRoute.Settings
+    GlassSection.Guide -> ShellRoute.Guide
+    GlassSection.About -> ShellRoute.About
 }
 
 @Composable

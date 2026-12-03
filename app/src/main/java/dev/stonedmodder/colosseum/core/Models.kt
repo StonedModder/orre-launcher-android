@@ -197,8 +197,15 @@ data class Settings(
     val theme: ThemeMode = ThemeMode.DARK,
     val uiScale: Float = 1f,
     val secondScreenMode: SecondScreenMode = SecondScreenMode.COMPANION,
-    /** Show the log console on the main screen. */
-    val showLog: Boolean = true,
+    /**
+     * Show the log console on the main screen.
+     *
+     * Off by default: the console is a diagnostic, and docked across the foot of the library it
+     * takes the room the game tile's name and status need. Fulldex shows no such panel on its
+     * library for the same reason — the log is one press away when a launch actually fails, which
+     * is the only time it is read.
+     */
+    val showLog: Boolean = false,
     val showAdvanced: Boolean = false,
     /** Keep the screen awake while a long task runs. */
     val keepAwake: Boolean = true,

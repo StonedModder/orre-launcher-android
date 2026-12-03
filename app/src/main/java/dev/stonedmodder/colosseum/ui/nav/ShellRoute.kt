@@ -3,6 +3,7 @@ package dev.stonedmodder.colosseum.ui.nav
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
@@ -41,6 +42,17 @@ sealed interface ShellRoute {
 
     data object Play : ShellRoute {
         override val key: String = "play"
+    }
+
+    /**
+     * The disc image itself — where it lives, and the add / copy / remove actions on it.
+     *
+     * Fulldex keeps its ROMs on their own section for the same reason: the library screen shows the
+     * games, and the file a game runs from is a separate, findable place. Splitting them is what
+     * fixes "I cannot work out where to choose my ISO".
+     */
+    data object Roms : ShellRoute {
+        override val key: String = "roms"
     }
 
     data object Saves : ShellRoute {
@@ -132,7 +144,8 @@ sealed interface ShellRoute {
 
         /** Player-facing name for the top bar. */
         fun title(route: ShellRoute): String = when (route) {
-            Play -> "Play"
+            Play -> "Games"
+            Roms -> "ROMs"
             Saves -> "Saves"
             ManageGame -> "Manage game"
             Settings -> "Settings"
@@ -192,7 +205,8 @@ enum class ShellTab(
     val shortLabel: String,
     val icon: ImageVector
 ) {
-    PLAY(ShellRoute.Play, "Play", "Play", Icons.Filled.PlayArrow),
+    PLAY(ShellRoute.Play, "Games", "Games", Icons.Filled.PlayArrow),
+    ROMS(ShellRoute.Roms, "ROMs", "ROMs", Icons.Filled.Album),
     SAVES(ShellRoute.Saves, "Saves", "Saves", Icons.Filled.Save),
     MANAGE(ShellRoute.ManageGame, "Manage game", "Manage", Icons.Filled.Build),
     SETTINGS(ShellRoute.Settings, "Settings", "Settings", Icons.Filled.Settings),
@@ -202,6 +216,7 @@ enum class ShellTab(
         /** The tab a route belongs to, so the bar stays highlighted while a sub-page is open. */
         fun of(route: ShellRoute): ShellTab? = when (route) {
             ShellRoute.Play, ShellRoute.Pokedex -> PLAY
+            ShellRoute.Roms -> ROMS
             ShellRoute.Saves -> SAVES
             ShellRoute.ManageGame -> MANAGE
             ShellRoute.Guide -> GUIDE
