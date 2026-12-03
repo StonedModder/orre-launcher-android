@@ -213,10 +213,48 @@ Note for anyone repeating this: `disc.js` lowercases FST names (line 160) and th
 `S1_shop_1F.fsys` *and* `s1_out.fsys`; the extractor therefore re-walks the FST preserving case, and
 lowercase hardlink aliases exist for the names that differ only in case.
 
-### arm64 cannot compile this game; 32-bit ARM can
+### arm64: the game units compile; the toolchain around them is not done
+
+**Corrected 2026-12-03 — the earlier claim below was wrong.** Rebuilding all units with
+`COLO_ANDROID_ABI=arm64` compiles **cleanly**: 1031 objects, all `ELF64` / `Machine: AArch64`,
+including `gs_pokemon_summary_exact_800178EC.o`, with **0 failed units and 0 error messages**.
+
+```bash
+rm -rf build/obj/game
+COLO_ANDROID_ABI=arm64 python3 -c "import sys; sys.path.insert(0,'tools'); \
+  from tools import colo_cycle as c; env=c.build_env(); env['COLO_ANDROID_ABI']='arm64'; \
+  c.stage_build(env, 8)"
+```
+
+Two reasons the old conclusion was wrong:
+
+- Guest addresses are `u32` (`typedef u32 gptr` in `host/colo.h`), so structures carrying *guest*
+  pointers keep their retail layout on LP64. Only host-side `void*`/function-pointer fields grow.
+- There is exactly **one** `_size_check` in the whole decompilation (`gs_pokemon_summary.c:178`),
+  not a pervasive wall, and it does not fire in this configuration.
+
+What is still missing for a shippable arm64 core — **it does not link or run yet**:
+
+1. **Varargs are miscompiled.** `tools/cc_unit.py:117` applies `va_armv7.rewrite_va_args` for every
+   Android ABI, not just armv7. That rewrites the IR's x86-64 `__va_list_tag` access into AAPCS32
+   (armv7) pointer-walking form. AAPCS64 `va_list` is a different structure, so an arm64 build
+   compiles and then reads garbage on the first variadic call (`GSlogFormat`,
+   `HSD_SetInitParameter` — the crash class `va_armv7.py` was written to fix). Gate the rewrite on
+   `ANDROID_ABI == 'armv7'` and add an AAPCS64 equivalent.
+2. **The renderer and SDL2 have no arm64 build** in `build/sms_gx_android/`, which `tools/link.py`
+   consumes; link fails on `incompatible with armelf_linux_eabi` for any stale object set.
+3. **16 KB page alignment.** Both shipped `.so` files have `LOAD align: 0x1000`. Android 15+ devices
+   with 16 KB pages need `0x4000` (`-Wl,-z,max-page-size=16384`). `zipalign -P` needs build-tools 35+.
+4. **Launcher wiring**: `ndk { abiFilters += "armeabi-v7a" }`, and `core/install/ElfAbi.kt` currently
+   expects `EM_ARM`/`ELFCLASS32`.
+5. **Runtime verification** — none has been done for arm64.
+
+The 32-bit target remains the shipping one. Why it is the shipping one today, and the original
+(now-superseded) reasoning:
+
 The port builds its 1,627 units for `x86_64-linux-gnux32` — an **ILP32** ABI — because the game's
-structures hold 32-bit pointers. arm64 Android is LP64, so the first structural assertion kills the
-build:
+structures hold 32-bit pointers. arm64 Android is LP64, and the original claim was that the first
+structural assertion kills the build:
 
 ```
 build/mirror/src/game/gs_pokemon_summary.c:178:42: error:
@@ -224,17 +262,15 @@ build/mirror/src/game/gs_pokemon_summary.c:178:42: error:
 typedef char SummaryPageEntry_size_check[sizeof(SummaryPageEntry) == 0x4C ? 1 : -1];
 ```
 
-That struct has **19 pointer fields**; at 8 bytes each the layout no longer matches retail, so this is
-a data-layout wall, not a warning to silence. The same file, same flags, for 32-bit ARM:
+That assertion does **not** fire in the current tree (measured above). The struct does hold a host
+function pointer (`SummaryPageDrawFn drawPage`) and a `void* drawHandler`, which is why it was
+expected to break — but `sSummaryPageEntries` is a host-defined table, so it stays internally
+consistent.
 
-```
-armv7a-linux-androideabi26-clang -c … gs_pokemon_summary.c  →  exit 0
-/tmp/sz32.o: ELF 32-bit LSB relocatable, ARM, EABI5
-```
-
-And the device supports it — `adb shell getprop ro.product.cpu.abilist32` on the Thor returns
+And the device supports 32-bit — `adb shell getprop ro.product.cpu.abilist32` on the Thor returns
 `armeabi-v7a,armeabi` (`abilist64` is `arm64-v8a`, Android 13). **The Android target for the game is
 `armeabi-v7a`, not `arm64-v8a`**: 32-bit pointers make the retail layouts match by construction.
+That is no longer a claim about feasibility — it is a statement about what is finished.
 
 Consequences, in order:
 
