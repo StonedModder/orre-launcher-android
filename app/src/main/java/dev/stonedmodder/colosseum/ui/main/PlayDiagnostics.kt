@@ -232,8 +232,21 @@ data class CoreDiagnostic(
         )
 }
 
-/** The ABI this APK carries: `ndk.abiFilters` is `armeabi-v7a` only. */
-const val PACKAGED_ABI = "armeabi-v7a"
+/**
+ * The ABIs this APK carries, matching `ndk.abiFilters` in app/build.gradle.kts. Both are packaged:
+ * the game core is verified 32-bit, and a 64-bit-only device cannot install a package without an
+ * arm64 entry. The library Android actually loads is the one matching the device.
+ */
+val PACKAGED_ABIS = listOf("arm64-v8a", "armeabi-v7a")
+
+/**
+ * The ABI Android would load for a device reporting [deviceAbis], in the order it prefers them.
+ *
+ * A parameter rather than a `Build` read, because `android.os.Build.SUPPORTED_ABIS` is null in a
+ * JVM unit test (it is a stub, not the framework) -- the tests have to be able to name a device.
+ */
+fun packagedAbi(deviceAbis: List<String>): String =
+    PACKAGED_ABIS.firstOrNull { it in deviceAbis } ?: PACKAGED_ABIS.last()
 
 /** The library name the launcher looks for, as it appears inside the APK. */
 const val CORE_LIBRARY_NAME = "libsms_port.so"
@@ -259,7 +272,7 @@ fun coreDiagnostic(
 ): CoreDiagnostic {
     val abi = deviceAbi.ifBlank { "unknown" }
     val library = libraryPath?.takeIf { it.isNotBlank() }
-        ?: "lib/$PACKAGED_ABI/$CORE_LIBRARY_NAME (inside the APK)"
+        ?: "lib/${packagedAbi(listOf(abi))}/$CORE_LIBRARY_NAME (inside the APK)"
     val metadata = metadataPath?.takeIf { it.isNotBlank() }
         ?: "files/native-core/$CORE_METADATA_NAME"
 
@@ -268,7 +281,7 @@ fun coreDiagnostic(
             title = "This core was built for another disc",
             sentence = NativeCoreMessages.mismatch(core, chosenGameId),
             deviceAbi = abi,
-            expectedAbi = PACKAGED_ABI,
+            expectedAbi = packagedAbi(listOf(abi)),
             expectedLibrary = core.path,
             expectedMetadata = metadata,
             steps = listOf(
@@ -288,12 +301,12 @@ fun coreDiagnostic(
         title = "The native port is not installed",
         sentence = NativeCoreMessages.missing(missing) ?: NativeCoreMessages.NOT_PROBED,
         deviceAbi = abi,
-        expectedAbi = PACKAGED_ABI,
+        expectedAbi = packagedAbi(listOf(abi)),
         expectedLibrary = library,
         expectedMetadata = metadata,
         steps = when (missing.reason) {
             MissingReason.LIBRARY_ABSENT -> listOf(
-                "Install a build of this app that contains $CORE_LIBRARY_NAME for $PACKAGED_ABI.",
+                "Install a build of this app that contains $CORE_LIBRARY_NAME for ${packagedAbi(listOf(abi))}.",
                 "Or press Install native core and pick the port's .so or its .zip.",
                 "Press Check again — the core folder is re-read without restarting the app."
             )

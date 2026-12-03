@@ -10,12 +10,16 @@ android {
     ndkVersion = "29.0.14206865"
 
     defaultConfig {
-        // The game core is 32-bit by necessity: the decomp's structures are ILP32 (its own host
-        // target is x86_64-linux-gnux32) and a 0x4C-byte layout assert breaks under arm64. A
-        // 64-bit process cannot dlopen a 32-bit library at all, which is why Play died with
-        // "libsms_port.so was not loaded" while the instrumented test — an armv7 process — ran it
-        // happily. Declaring the app 32-bit is what makes the two agree.
-        ndk { abiFilters += listOf("armeabi-v7a") }
+        // Both ABIs ship the game core. The decomp's structures are ILP32 — its own host target is
+        // x86_64-linux-gnux32 — and the game objects are built for 32-bit ARM by default, so
+        // armeabi-v7a is the shape everything was verified in on the Thor.
+        //
+        // arm64 exists because a 64-bit-only device (Snapdragon 8 Gen 3 and later, so the S26 Ultra)
+        // cannot install a package whose only ABI is armeabi-v7a: Play reports "not installed"
+        // instantly, before any of our code runs. The arm64 core is the same sources built for
+        // AArch64: `tools/va_arm64.py` and `host/colo_va.c` give it AAPCS64 variadic argument
+        // access, and `sms_gx`/SDL2/mGBA are each configured for arm64-v8a under build/.
+        ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_static" } }
 
         applicationId = "dev.stonedmodder.colosseum"
