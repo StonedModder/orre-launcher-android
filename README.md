@@ -150,14 +150,14 @@ The app never invents a build id. If `files/native-core/port.json` is absent, th
 
 ## Install
 
-**0.0.1** is attached to the [release](https://github.com/StonedModder/orre-launcher-android/releases)
-as `orre-launcher-android-0.0.1-armeabi-v7a.apk`. It is signed with this project's release key, so
+**0.0.2** is attached to the [release](https://github.com/StonedModder/orre-launcher-android/releases)
+as `orre-launcher-android-0.0.2-armeabi-v7a.apk`. It is signed with this project's release key, so
 installing it over a build signed with a different key (including the `-debug` build) needs an
 uninstall first — and that discards the app's internal storage, which is where the staged disc copy
 and `card-a.mcr` live. Back those up before switching.
 
 ```bash
-adb install -r orre-launcher-android-0.0.1-armeabi-v7a.apk
+adb install -r orre-launcher-android-0.0.2-armeabi-v7a.apk
 ```
 
 To build it yourself:

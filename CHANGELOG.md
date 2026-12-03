@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.0.2 — 2026-12-03
+
+The second screen becomes a real companion. Verified on an AYN Thor with a populated US Colosseum
+save: Party, Bag and Map render from the player's own disc while the game runs on the upper screen.
+
+### The companion
+
+- **The lower panel is native now.** It was a Compose panel showing launcher facts; it is drawn by
+  `liborre_companion.so` and reads the running game. 61 files of Compose companion UI and the art
+  decoding that fed it are gone.
+- **Party** — order, sprites, level, HP, current place and wallet.
+- **Bag** — pocket filters, counts, scrolling and paging. Read-only: nothing is used or changed.
+- **Map** — the disc's own Orre map with the current place and room, plus zoom, pan and reset.
+- **A play-tool menu**, by touch or by **R3**: fast-forward and boost rate, L+R hold/toggle, movie
+  skipping, battle animation rate, Quick Moves, Quick Status, an FPS counter and Save Anywhere.
+  Settings persist through the same channel the Settings screen writes.
+- **It never takes the controller.** The window is `FLAG_NOT_FOCUSABLE` and keys are claimed only
+  while the menu is open, so gameplay input passes straight through.
+
+### Fixed
+
+- **"Live data unavailable" on all three tabs.** The companion rejected a valid save because floor
+  and item tables live in the loaded REL area, above physical GameCube MEM1; its pointer guard used
+  the 24 MiB physical size instead of the 32 MiB range the port actually maps.
+- **A large wallet invalidated the whole record.** The parser capped money at seven digits, so an
+  imported save with a 99,999,999 balance failed the record and blanked Party, Bag and Map.
+
+### The launcher
+
+- Fulldex-inspired chrome: near-black surfaces, one red accent, and its input model — A opens or
+  activates, values change through visible pills, stepping clamps instead of wrapping.
+
+### Known gaps
+
+- **US Colosseum only** (`GC6E01` revision 0). XD is not supported by the companion.
+- The Map shows where you are; it does not set a waypoint or travel.
+- Battle animation rate, Quick Moves and Quick Status were verified to persist and apply their
+  settings, not in a live battle.
+- Signed with this project's release key, so switching from a `-debug` build needs an uninstall,
+  which discards the app's internal storage (back up `card-a.mcr` and the staged disc first).
+
 ## 0.0.1 — 2026-12-02
 
 First release that plays. Verified on an AYN Thor (Adreno 740, Android 13, `armeabi-v7a`):

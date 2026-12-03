@@ -1,9 +1,9 @@
 # The game is a native port, not an emulated disc
 
-> **Status at 0.0.1:** the shipped ABI is **`armeabi-v7a`**. The arm64 notes further down were the
+> **Status at 0.0.2:** the shipped ABI is **`armeabi-v7a`**. The arm64 notes further down were the
 > earlier plan and are not the path that shipped; the decomp's structures are ILP32 and its own
 > layout asserts break under arm64, so 32-bit is a requirement, not a preference. See
-> `docs/PROGRESS.md` for the verified 0.0.1 state.
+> `docs/PROGRESS.md` for the verified state.
 
 This file corrects an earlier version of this repository, which described the Play button as handing
 the disc to a GameCube emulator. That was wrong. The upstream launcher
