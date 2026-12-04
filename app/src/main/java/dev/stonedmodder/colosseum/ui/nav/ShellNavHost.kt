@@ -68,6 +68,10 @@ import dev.stonedmodder.colosseum.ui.main.WideScreenRuntime
 import dev.stonedmodder.colosseum.ui.main.components.ChipTone
 import dev.stonedmodder.colosseum.ui.main.components.LocalDenseLayout
 import dev.stonedmodder.colosseum.ui.main.components.LogConsole
+import dev.stonedmodder.colosseum.ui.main.components.Panel
+import dev.stonedmodder.colosseum.ui.main.components.ScreenBody
+import dev.stonedmodder.colosseum.ui.main.components.ScreenHeader
+import dev.stonedmodder.colosseum.ui.main.components.SectionLabel
 import dev.stonedmodder.colosseum.ui.main.components.StatusChip
 import dev.stonedmodder.colosseum.ui.main.components.TaskBanner
 import dev.stonedmodder.colosseum.ui.main.components.gameIdLine
@@ -101,7 +105,16 @@ fun ShellNavHost(
     secondScreen: SecondScreenInfo?,
     navigator: ShellNavigator,
     keyRouter: ShellKeyRouter,
-    pokedexContent: @Composable () -> Unit = {}
+    pokedexContent: @Composable () -> Unit = {},
+    /**
+     * The Diagnostics screen, supplied by the activity.
+     *
+     * Same contract as [pokedexContent]: the shell owns the route, the rail row and the hub entry,
+     * and whoever writes the screen owns what is drawn. Until it is wired the default stands in,
+     * so this file compiles and the route is still reachable — a blank page behind a working row
+     * would look like a bug.
+     */
+    diagnosticsContent: @Composable () -> Unit = { MissingFeatureNotice("Diagnostics") }
 ) {
     val configuration = LocalConfiguration.current
     val spec = ShellLayout.resolve(
@@ -193,6 +206,7 @@ fun ShellNavHost(
                                 actions = actions,
                                 wide = spec.twoPanePlay,
                                 pokedexContent = pokedexContent,
+                                diagnosticsContent = diagnosticsContent,
                                 onNavigate = navigator::push,
                                 onSwitchSettings = { page -> navigator.replaceTop(page.route) },
                                 onBack = { navigator.back() }
@@ -233,6 +247,7 @@ fun ShellRouteHost(
     actions: UIActions,
     wide: Boolean,
     pokedexContent: @Composable () -> Unit,
+    diagnosticsContent: @Composable () -> Unit = { MissingFeatureNotice("Diagnostics") },
     onNavigate: (ShellRoute) -> Unit,
     onSwitchSettings: (SettingsPage) -> Unit,
     onBack: () -> Unit
@@ -269,6 +284,7 @@ fun ShellRouteHost(
             modifier = modifier,
             startAt = AboutDestination.CRASH_REPORTS
         )
+        ShellRoute.Diagnostics -> diagnosticsContent()
         ShellRoute.Changelog -> AboutHost(
             state = state,
             actions = actions,
@@ -462,13 +478,20 @@ private fun GlassShellRail(activeRoute: ShellRoute?, onSelect: (ShellRoute) -> U
  * Settings' sub-pages (Gameplay, Display, …) and the informational pages all belong to Settings, so
  * the rail keeps pointing there while one is open — the same thing Fulldex does when a settings page
  * is drawn over the library.
+ *
+ * [ShellRoute.Diagnostics] is the exception on purpose: it is not a setting but a report about the
+ * build, and it is reached from the hub's "This build" group next to About / What's new / Crash
+ * reports. Lighting About keeps those four reading as one family; lighting Settings would claim it
+ * is a fifth settings page and make the rail jump as soon as the player picked it. This is the same
+ * split Crash reports and What's new already have — the rail shows the About family, the bottom bar
+ * (which has no About tab) falls back to Settings.
  */
 private fun glassSectionOf(route: ShellRoute?): GlassSection = when (route) {
     ShellRoute.Play, ShellRoute.Pokedex -> GlassSection.Home
     ShellRoute.Roms -> GlassSection.Roms
     ShellRoute.Saves -> GlassSection.Saves
     ShellRoute.Guide -> GlassSection.Guide
-    ShellRoute.About, ShellRoute.Changelog, ShellRoute.CrashReports -> GlassSection.About
+    ShellRoute.About, ShellRoute.Changelog, ShellRoute.CrashReports, ShellRoute.Diagnostics -> GlassSection.About
     ShellRoute.ManageGame -> GlassSection.Settings
     else -> GlassSection.Settings
 }
@@ -480,6 +503,37 @@ private fun shellRouteOf(section: GlassSection): ShellRoute = when (section) {
     GlassSection.Settings -> ShellRoute.Settings
     GlassSection.Guide -> ShellRoute.Guide
     GlassSection.About -> ShellRoute.About
+}
+
+/**
+ * What a hosted route shows until the activity hands its screen in.
+ *
+ * Deliberately a real page, not a blank Box: the route, the rail row and the hub entry are finished
+ * work, and a player who follows them should be told the page exists and is not wired yet rather
+ * than stare at an empty frame and think the launcher is broken.
+ */
+@Composable
+internal fun MissingFeatureNotice(
+    feature: String,
+    detail: String = "This build of the launcher does not include this page yet.",
+    modifier: Modifier = Modifier
+) {
+    ScreenBody(modifier) {
+        ScreenHeader(
+            eyebrow = "Not wired up",
+            title = feature,
+            description = detail
+        )
+        Panel {
+            SectionLabel("What to do")
+            Text(
+                "Nothing here is broken: the entry is finished and the page behind it is still being " +
+                    "built. Check back on a later build.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
 }
 
 @Composable

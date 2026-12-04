@@ -25,6 +25,8 @@ import dev.stonedmodder.colosseum.core.disc.DiscStager
 import dev.stonedmodder.colosseum.core.install.CoreInstallMessages
 import dev.stonedmodder.colosseum.core.install.InstallOutcome
 import dev.stonedmodder.colosseum.core.install.NativeCoreInstaller
+import dev.stonedmodder.colosseum.core.launch.LaunchVerification
+import dev.stonedmodder.colosseum.core.launch.LaunchWatchdog
 import dev.stonedmodder.colosseum.core.launch.NativeCoreSource
 import dev.stonedmodder.colosseum.core.launch.NativePortLauncher
 import dev.stonedmodder.colosseum.core.saves.SaveStore
@@ -248,7 +250,18 @@ class LauncherRepositoryImpl(
     }
 
     /**
-     * Starts the native port with the chosen disc.
+     * Starts the native port with the chosen disc, then checks that a window actually appeared.
+     *
+     * Three stages, each logged with the concrete values a diagnostic needs:
+     *
+     *  1. *decide* — the pure refusals in [NativePortLauncher] (`no-disc`, `core-mismatch`, …). A
+     *     refusal is final: nothing was started, so nothing is watched.
+     *  2. *start* — `startActivity` returning. This proves only that the intent was accepted; the
+     *     line says so, because the whole bug this exists for is an accepted start with no window.
+     *  3. *verify* — [NativePortLauncher.awaitWindow] waits (bounded) for `SdlGameActivity` to reach
+     *     `onResume`, or reports that it was destroyed first, or that nothing appeared in time. The
+     *     playing state is only set when the window was seen, so a silent failure can no longer
+     *     leave the launcher claiming a game is running.
      *
      * The core is re-discovered first: a build can gain the port, and a player can delete the
      * files, without the launcher being restarted. Call from the main thread: it starts an
@@ -260,16 +273,57 @@ class LauncherRepositoryImpl(
         if (core != snapshot.nativeCore) {
             mutable.update { it.copy(nativeCore = core) }
         }
+        val buildId = (core as? NativeCore.Installed)?.buildId ?: "none"
+        val discId = snapshot.disc?.gameId ?: "none"
+
+        // Stage 1: decide.
         val result = nativePort.launch(snapshot.disc, snapshot.staged, core)
-        log.log(if (result.ok) LogLevel.INFO else LogLevel.WARN, result.message ?: "Launch: ${result.route}.")
-        // The launcher cannot see the port's process, so "playing" means "we started it and the
-        // player has not said the game is finished". That is enough for the panel to switch to its
-        // playing face, and it is honest about what it knows.
-        if (result.ok) {
+        if (!result.ok) {
+            log.log(
+                LogLevel.WARN,
+                "Launch refused at stage ${result.route} (build $buildId, disc $discId, staged " +
+                    "${snapshot.staged?.path ?: "none"}): ${result.message ?: "no reason given"}"
+            )
+            runningSince = null
+            mutable.update { it.copy(gameRunning = false) }
+            return result
+        }
+
+        // Stage 2: start accepted. Not proof of anything; say exactly that.
+        log.log(
+            LogLevel.INFO,
+            "Launch: start accepted (build $buildId, disc $discId, staged ${snapshot.staged?.path ?: "none"}); " +
+                "watching for the game window for ${LaunchWatchdog.DEFAULT_TIMEOUT_MILLIS / 1000} s."
+        )
+
+        // Stage 3: verify.
+        val verification = nativePort.awaitWindow()
+            ?: LaunchVerification.unavailable(
+                timeoutSeconds = (LaunchWatchdog.DEFAULT_TIMEOUT_MILLIS / 1000).toInt(),
+                detail = "this build's starter cannot observe the game activity"
+            )
+        log.log(
+            if (verification.verified) LogLevel.INFO else LogLevel.WARN,
+            "Launch: window check after ${verification.waitedMillis} ms — outcome " +
+                "${verification.outcome.name.lowercase()}, created=${verification.created}, " +
+                "resumed=${verification.resumed}, destroyed=${verification.destroyed}, " +
+                "timeout=${verification.timeoutSeconds} s (build $buildId, disc $discId)" +
+                if (verification.detail.isBlank()) "." else " — ${verification.detail}."
+        )
+
+        val watched = nativePort.watched(buildId, snapshot.disc?.gameId, verification)
+        log.log(
+            if (watched.ok) LogLevel.INFO else LogLevel.ERROR,
+            "${watched.route}: ${watched.message}"
+        )
+        if (watched.ok) {
             runningSince = clock()
             mutable.update { it.copy(gameRunning = true) }
+        } else {
+            runningSince = null
+            mutable.update { it.copy(gameRunning = false) }
         }
-        return result
+        return watched
     }
 
     override fun gameStopped() {

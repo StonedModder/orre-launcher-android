@@ -13,6 +13,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.Troubleshoot
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -99,6 +100,19 @@ sealed interface ShellRoute {
         override val key: String = "changelog"
     }
 
+    /**
+     * The build report: what this install is, what it found broken, and the GitHub submission.
+     *
+     * It sits with [About] / [Changelog] / [CrashReports] rather than with the five settings pages
+     * because it is not a setting — it is a read-mostly page about the build, reached from the
+     * hub's "This build" group. Hosted, like [Pokedex]: the screen itself is passed into
+     * [ShellNavHost][dev.stonedmodder.colosseum.ui.nav.ShellNavHost] as a slot, so the shell
+     * compiles while that screen is being written.
+     */
+    data object Diagnostics : ShellRoute {
+        override val key: String = "diagnostics"
+    }
+
     data object Guide : ShellRoute {
         override val key: String = "guide"
     }
@@ -132,10 +146,12 @@ sealed interface ShellRoute {
          * Building the list on first access happens after initialisation has completed.
          */
         val all: List<ShellRoute> by lazy {
+            // Roms is a tab, not a push, but a tab is still what the player was looking at: leaving
+            // it out made "restore" silently drop a saved `roms` key and fall back to Play.
             listOf(
-                Play, Saves, ManageGame,
+                Play, Roms, Saves, ManageGame,
                 Settings, Gameplay, Display, Graphics, Controls, Audio,
-                About, CrashReports, Changelog, Guide, Pokedex
+                About, CrashReports, Changelog, Diagnostics, Guide, Pokedex
             )
         }
 
@@ -154,6 +170,7 @@ sealed interface ShellRoute {
             About -> "About"
             Changelog -> "What's new"
             CrashReports -> "Crash reports"
+            Diagnostics -> "Diagnostics"
             else -> route.settingsPage?.label ?: "Colosseum"
         }
     }
@@ -220,14 +237,16 @@ enum class ShellTab(
             ShellRoute.Saves -> SAVES
             ShellRoute.ManageGame -> MANAGE
             ShellRoute.Guide -> GUIDE
+            ShellRoute.Diagnostics -> SETTINGS
             else -> SETTINGS
         }
     }
 }
 
-/** Icon for the two informational routes the hub links to; kept here so the hub stays layout-only. */
+/** Icon for the informational routes the hub links to; kept here so the hub stays layout-only. */
 internal object ShellRouteIcons {
     val about: ImageVector = Icons.Filled.Info
     val changelog: ImageVector = Icons.Filled.History
     val crashReports: ImageVector = Icons.Filled.BugReport
+    val diagnostics: ImageVector = Icons.Filled.Troubleshoot
 }

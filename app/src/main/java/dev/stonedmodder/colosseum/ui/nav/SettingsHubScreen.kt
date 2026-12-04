@@ -40,6 +40,11 @@ import dev.stonedmodder.colosseum.ui.main.components.SectionLabel
  * bottom, and B leaves the whole of Settings instead of leaving one page. Five short pages, each
  * reachable in one press and left in one press, is the shape a controller wants.
  *
+ * The "This build" group is the same shape and reads top to bottom as "what is this" → "what
+ * changed" → "what broke" → "tell us": About, What's new, Crash reports, Diagnostics. Diagnostics is
+ * the one that leaves the device (it opens a GitHub issue), so it sits last, where a d-pad reaches
+ * it deliberately rather than on the way to something else.
+ *
  * Every row is a single focus target (`Surface(onClick = …)` supplies both the click and the focus
  * node — no separate `focusable()`, which would give Compose two targets for one row).
  */
@@ -95,6 +100,12 @@ fun SettingsHubScreen(
                 description = "The last native crash, and a copy button",
                 icon = ShellRouteIcons.crashReports,
                 onClick = { onOpen(ShellRoute.CrashReports) }
+            )
+            ShellNavRow(
+                label = "Diagnostics",
+                description = "Build report, checks, and file a GitHub issue",
+                icon = ShellRouteIcons.diagnostics,
+                onClick = { onOpen(ShellRoute.Diagnostics) }
             )
         }
 

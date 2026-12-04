@@ -27,15 +27,21 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import dev.stonedmodder.colosseum.core.CompanionCommand
+import dev.stonedmodder.colosseum.core.LaunchResult
 import dev.stonedmodder.colosseum.core.LogLevel
 import dev.stonedmodder.colosseum.core.SaveSlot
 import dev.stonedmodder.colosseum.core.SecondScreenMode
 import dev.stonedmodder.colosseum.core.StartPage
 import dev.stonedmodder.colosseum.core.data.AppContainer
+import dev.stonedmodder.colosseum.core.diagnostics.CrashReports
+import dev.stonedmodder.colosseum.core.diagnostics.DiagnosticsExporter
+import dev.stonedmodder.colosseum.core.diagnostics.LogcatCrashSource
+import dev.stonedmodder.colosseum.core.github.GitHubIssueSubmitter
 import dev.stonedmodder.colosseum.core.install.InstallOutcome
 import dev.stonedmodder.colosseum.display.CompanionReopenAffordance
 import dev.stonedmodder.colosseum.display.SecondScreenController
 import dev.stonedmodder.colosseum.pokedex.DiscFileBridge
+import dev.stonedmodder.colosseum.ui.diagnostics.DiagnosticsScreen
 import dev.stonedmodder.colosseum.ui.main.PokedexScreen
 import dev.stonedmodder.colosseum.ui.main.UIActions
 import dev.stonedmodder.colosseum.ui.main.WideScreen
@@ -96,6 +102,20 @@ class MainActivity : ComponentActivity() {
 
     /** A reopen requested before [onStart], e.g. by the `--ez reopen-companion` test hook. */
     private var pendingReopen = false
+
+    /**
+     * The last [LaunchResult] this session produced.
+     *
+     * Held here rather than on the repository because it is a UI concern: Diagnostics needs to show
+     * what Play just did, including a failure that never made the game "running". Cleared only when
+     * the process dies — a player who failed once and opens Diagnostics ten minutes later still
+     * wants that outcome in the report.
+     */
+    @Volatile
+    private var lastLaunch: LaunchResult? = null
+
+    /** Builds GitHub issue drafts / URL fallbacks. Stateless; safe to keep one. */
+    private val githubSubmitter by lazy { GitHubIssueSubmitter() }
 
     /**
      * `.iso`, `.gcm` and `.ciso` have no registered MIME type on Android, so the picker opens wide
@@ -203,6 +223,42 @@ class MainActivity : ComponentActivity() {
                                 bridge = bridge,
                                 twoPane = twoPane,
                                 modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp)
+                            )
+                        },
+                        diagnosticsContent = {
+                            DiagnosticsScreen(
+                                state = state,
+                                log = lines,
+                                crash = remember {
+                                    // One logcat pass when the screen is first opened this composition.
+                                    // A fresh open after leaving and returning re-reads.
+                                    runCatching {
+                                        CrashReports.latest(LogcatCrashSource())
+                                    }.getOrNull()
+                                },
+                                lastLaunch = lastLaunch,
+                                onBack = { nav.back() },
+                                onShare = { report ->
+                                    val export = DiagnosticsExporter.export(this@MainActivity, report)
+                                    startActivity(DiagnosticsExporter.chooser(export.intent))
+                                },
+                                onCopy = { report ->
+                                    DiagnosticsExporter.copyToClipboard(this@MainActivity, report)
+                                },
+                                onSendToGitHub = { report -> githubSubmitter.send(report) },
+                                onOpenUrl = { url ->
+                                    runCatching {
+                                        startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        )
+                                    }.onFailure {
+                                        repository.log(
+                                            LogLevel.WARN,
+                                            "Could not open GitHub: ${it.message ?: it.javaClass.simpleName}"
+                                        )
+                                    }
+                                }
                             )
                         }
                     )
@@ -474,7 +530,10 @@ class MainActivity : ComponentActivity() {
         launch = {
             lifecycleScope.launch {
                 val result = repository.launch()
-                if (!result.ok) repository.log(LogLevel.WARN, result.message ?: "The game could not be started.")
+                lastLaunch = result
+                if (!result.ok) {
+                    repository.log(LogLevel.WARN, result.message ?: "The game could not be started.")
+                }
             }
         },
         updateSettings = { transform -> lifecycleScope.launch { repository.updateSettings(transform) } },

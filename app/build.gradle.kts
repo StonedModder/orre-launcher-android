@@ -29,6 +29,15 @@ android {
         versionName = "0.0.3"
         resourceConfigurations += listOf("en")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // Maintainer-only: -PORRE_GITHUB_TOKEN=… or env ORRE_GITHUB_TOKEN. Public builds leave
+        // this empty; Diagnostics then opens a pre-filled GitHub issue URL in the browser instead
+        // of posting with a token that would be public inside the APK.
+        val githubToken = (project.findProperty("ORRE_GITHUB_TOKEN") as String?)
+            ?.takeIf { it.isNotBlank() }
+            ?: System.getenv("ORRE_GITHUB_TOKEN")
+            ?: ""
+        buildConfigField("String", "ORRE_GITHUB_TOKEN", "\"${githubToken.replace("\"", "\\\"")}\"")
     }
 
     externalNativeBuild {

@@ -64,6 +64,7 @@ class LauncherSettingsWiringTest {
         assertEquals(ThemeMode.DARK, defaults.theme)
         assertEquals(1f, defaults.uiScale)
         assertTrue(defaults.keepAwake)
-        assertTrue(defaults.showLog)
+        // Console off by default: the glass shell is the product surface, not a log pane.
+        assertFalse(defaults.showLog)
     }
 }

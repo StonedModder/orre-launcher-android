@@ -8,6 +8,7 @@
 
 package dev.stonedmodder.colosseum.core.launch
 
+import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -112,24 +113,92 @@ class NativePortLauncher(private val starter: NativePortStarter) {
             )
         }
     }
+
+    /**
+     * Watches for the game window, when the starter can be watched.
+     *
+     * Null means the starter is a plain [NativePortStarter] (a JVM test, or a platform with no
+     * lifecycle callbacks at all): the caller must then treat the start as unproven rather than
+     * pretending it worked. The call is bounded by the watchdog's own timeout and never throws.
+     */
+    suspend fun awaitWindow(): LaunchVerification? =
+        (starter as? WindowVerifyingStarter)?.awaitGameWindow()
+
+    /**
+     * The result of a start that has been watched, with the evidence folded into `message`.
+     *
+     * Kept here, beside the refusals, so every route the launcher can emit is written down in one
+     * file. `message` is the only place these outcomes may differ to a player: [LaunchResult] itself
+     * is a model shared with the UI and the companion panel, so its shape does not change.
+     */
+    fun watched(buildId: String, gameId: String?, verification: LaunchVerification): LaunchResult {
+        val disc = gameId ?: "unknown disc"
+        return when (verification.outcome) {
+            LaunchOutcome.VERIFIED -> LaunchResult(
+                ok = true,
+                route = LaunchRoute.GAME_VERIFIED,
+                message = "Started the native port (build $buildId); the game window appeared after " +
+                    "${formatSeconds(verification.waitedMillis)}."
+            )
+            LaunchOutcome.DIED_ON_START -> LaunchResult(
+                ok = false,
+                route = LaunchRoute.GAME_DIED_ON_START,
+                message = "The game closed as soon as it started (build $buildId, disc $disc). Its " +
+                    "native library most likely failed to load. Reinstall the port build, or try " +
+                    "another copy of the disc."
+            )
+            LaunchOutcome.NO_WINDOW -> LaunchResult(
+                ok = false,
+                route = LaunchRoute.GAME_NO_WINDOW,
+                message = "The native port (build $buildId) was started for $disc, but no game window " +
+                    "appeared within ${verification.timeoutSeconds} seconds. The core may have failed " +
+                    "to load, or the disc copy may be unreadable — the log says how far it got."
+            )
+            LaunchOutcome.UNVERIFIED -> LaunchResult(
+                ok = true,
+                route = LaunchRoute.GAME_UNVERIFIED,
+                message = "Started the native port (build $buildId). This build cannot confirm that " +
+                    "the game window appeared (${verification.detail.ifBlank { "no window observer" }})."
+            )
+        }
+    }
+
+    /** One decimal place, without touching the default locale (a `,` decimal would read as a list). */
+    private fun formatSeconds(millis: Long): String {
+        val tenths = (millis.coerceAtLeast(0) + 50) / 100
+        return "${tenths / 10}.${tenths % 10} s"
+    }
 }
 
 /**
- * [NativePortStarter] over [Context.startActivity].
+ * [NativePortStarter] over [Context.startActivity], and the only thing that can say whether the
+ * start produced a window.
  *
  * Before the activity starts it writes the player's settings to the file the core reads. This is
  * the only channel there is: the app cannot export environment variables into SDL's process
  * (measured — `COLO_COMPANION` never arrived), and `SdlGameActivity.getArguments()` passes nothing.
  * Writing here, on every launch, is what makes a settings change reach the game.
+ *
+ * `startActivity` returning is not evidence: the activity can be created and destroyed before it
+ * resumes. [GameWindowObserver] is registered on the Application (both activities share this
+ * process) and [awaitGameWindow] watches it through [LaunchWatchdog]. When there is no Application
+ * — a JVM test, or a `Context` that is not the app — the observer is not installed and
+ * [awaitGameWindow] reports [LaunchOutcome.UNVERIFIED] rather than pretending.
  */
 class AndroidNativePortStarter(
     private val context: Context,
-    private val settings: SettingsChannel? = SettingsChannel(context.filesDir)
-) : NativePortStarter {
+    private val settings: SettingsChannel? = SettingsChannel(context.filesDir),
+    private val watchdog: LaunchWatchdog = LaunchWatchdog(),
+    private val observer: GameWindowObserver? =
+        (context.applicationContext as? Application)?.let { GameWindowObserver.install(it) }
+) : WindowVerifyingStarter {
     override fun start(core: NativeCore.Installed, discPath: String) {
         // A failure to write must not stop the game: the core then runs on whatever it read last,
         // which is the previous settings rather than nothing.
         runCatching { settings?.write(settings.read()) }
+        // Forget the last session before the new one, so a game that resumed last time cannot vouch
+        // for a start that never produced a window.
+        observer?.reset()
         val intent = Intent(context, SdlGameActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             // SdlGameActivity is SDL's own activity: it loads libsms_port.so and calls SDL_main on
@@ -145,5 +214,14 @@ class AndroidNativePortStarter(
         } catch (failed: RuntimeException) {
             throw PortLaunchException("Android could not start the game activity.", failed)
         }
+    }
+
+    override suspend fun awaitGameWindow(): LaunchVerification {
+        val probe = observer
+            ?: return LaunchVerification.unavailable(
+                timeoutSeconds = watchdog.timeoutSeconds,
+                detail = "no Application to register ActivityLifecycleCallbacks on"
+            )
+        return watchdog.await(probe)
     }
 }

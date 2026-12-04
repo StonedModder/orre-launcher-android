@@ -130,9 +130,10 @@ class SettingsStoreTest {
         val store = SettingsStore(file)
         val seen = mutableListOf<Settings>()
         seen += store.state.value
-        store.update { it.copy(showLog = false) }
+        // Default is off; flip it on so the flow is forced to emit a new value.
+        store.update { it.copy(showLog = true) }
         seen += store.state.value
-        assertTrue(seen.first().showLog)
-        assertFalse(seen.last().showLog)
+        assertFalse(seen.first().showLog)
+        assertTrue(seen.last().showLog)
     }
 }
