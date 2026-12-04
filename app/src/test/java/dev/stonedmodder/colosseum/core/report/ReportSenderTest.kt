@@ -105,7 +105,7 @@ class ReportSenderTest {
     @Test
     fun `payload disables mentions so a log cannot ping a server`() {
         val payload = sender(transport = ReportTransport { _, _, _ -> ReportResponse(200, "") })
-            .buildPayload("@everyone crashed", 0L)
+            .buildPayload("@everyone crashed")
         assertTrue(payload.contains("\"allowed_mentions\":{\"parse\":[]}"))
         // The literal text still travels; only the mention parsing is disabled.
         assertTrue(payload.contains("@everyone crashed"))
@@ -114,7 +114,7 @@ class ReportSenderTest {
     @Test
     fun `payload quotes are escaped so the json stays valid`() {
         val payload = sender(transport = ReportTransport { _, _, _ -> ReportResponse(200, "") })
-            .buildPayload("a \"quoted\" summary", 0L)
+            .buildPayload("a \"quoted\" summary")
         assertTrue(payload.contains("\\\"quoted\\\""))
     }
 

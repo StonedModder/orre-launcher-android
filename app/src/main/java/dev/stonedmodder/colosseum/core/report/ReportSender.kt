@@ -78,11 +78,10 @@ class ReportSender(
     fun send(
         report: String,
         summary: String,
-        filename: String = "orre-diagnostics.txt",
-        timestamp: Long = System.currentTimeMillis()
+        filename: String = "orre-diagnostics.txt"
     ): ReportSendResult {
         val url = endpoint?.takeIf { it.isNotBlank() } ?: return ReportSendResult.NotConfigured
-        val payload = buildPayload(summary, timestamp)
+        val payload = buildPayload(summary)
         val body = MultipartBody.create(
             payload = payload,
             filename = filename,
@@ -106,8 +105,12 @@ class ReportSender(
      *
      * `allowed_mentions` is emptied deliberately: a report contains arbitrary device and log text,
      * and a stray `@everyone` inside it must not ping a whole server.
+     *
+     * The timestamp is not sent here: the report body already carries its own `Generated:` line, and
+     * a second, differently-formatted time in the message header would only invite the two to
+     * disagree.
      */
-    internal fun buildPayload(summary: String, timestamp: Long): String = buildString {
+    internal fun buildPayload(summary: String): String = buildString {
         append("{\"content\":").append(quote(summary.take(MAX_SUMMARY)))
         append(",\"username\":").append(quote(USERNAME))
         append(",\"allowed_mentions\":{\"parse\":[]}")

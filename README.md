@@ -150,15 +150,19 @@ The app never invents a build id. If `files/native-core/port.json` is absent, th
 
 ## Install
 
-**0.0.2** is attached to the [release](https://github.com/StonedModder/orre-launcher-android/releases)
-as `orre-launcher-android-0.0.2-armeabi-v7a.apk`. It is signed with this project's release key, so
-installing it over a build signed with a different key (including the `-debug` build) needs an
-uninstall first — and that discards the app's internal storage, which is where the staged disc copy
-and `card-a.mcr` live. Back those up before switching.
+**0.0.4** is attached to the [release](https://github.com/StonedModder/orre-launcher-android/releases)
+as `orre-launcher-0.0.4.apk`, one universal APK carrying both the 64-bit and 32-bit core. It is
+signed with this project's release key, so installing it over a build signed with a different key
+(including the `-debug` build) needs an uninstall first — and that discards the app's internal
+storage, which is where the staged disc copy and `card-a.mcr` live. Back those up before switching.
 
 ```bash
-adb install -r orre-launcher-android-0.0.2-armeabi-v7a.apk
+adb install -r orre-launcher-0.0.4.apk
 ```
+
+If the game does not start, open **Settings → Diagnostics** and press **Send report**. It posts the
+report to the developer with no account and no sign-in. **Share** and **Copy** do the same thing
+offline if you would rather send it yourself.
 
 To build it yourself:
 

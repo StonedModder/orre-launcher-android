@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.0.4 — 2026-12-04
+
+You can now tell us when the game does not start. Settings → Diagnostics has one **Send report**
+button that posts the whole report to the developer with no account, no sign-in, and nothing to
+type. That was the gap: a player whose game silently failed had no way to say so, and "it just
+doesn't launch" was all that reached us.
+
+The launcher also stops pretending a launch worked. Pressing Play used to call `startActivity` and
+report success the moment Android accepted the intent — which says nothing about whether the game
+survived. It now waits for the game's window and reports one of three outcomes: verified, died on
+start, or no window within the timeout. A failure is a visible message instead of a silent return to
+the home screen.
+
+### Added
+
+- **Diagnostics page** — versions, device, display, disc identity, staged copy, native core, the
+  settings that affect a launch, the last launch result, the last native crash, and the session log,
+  as one text. Share and Copy work offline; Send report posts it directly.
+- **Anonymous send** — the report goes out as a `.txt` attachment, so nothing is truncated. The
+  destination is compiled into the build; the player is never asked for an account or a token.
+- **Launch watchdog** — waits for the game window after Play and routes a failure back to the
+  launcher with a reason instead of dropping the player on a dead home screen.
+- **Log console is off by default.** It was on, which buried the actual UI under a debug pane on
+  first run.
+
+### Changed
+
+- The launcher is rebuilt around the glass shell: a left rail (Games, ROMs, Saves, Settings, Guide,
+  About), a tile grid, and a ROMs section. Playing the game is one obvious button instead of a page
+  of diagnostics.
+- Settings is a hub of five short pages — Gameplay, Display, Graphics, Controls, Audio — plus a
+  "This build" group with About, What's new, Crash reports, and Diagnostics.
+- Absolute file paths in a report are reduced to file names before it is assembled.
+
+### Removed
+
+- The old Play screen and its cards, the standalone diagnostics panels, and the pre-glass shell.
+  They duplicated the home screen and were the main reason the app was hard to navigate.
+- The GitHub-issue submit path. It required a GitHub account to report a bug about a launcher that
+  would not start, which is a dead end for most players.
+
+### Fixed
+
+- The Settings "What's new" link pointed at a repository that is not this project.
+
 ## 0.0.3 — 2026-12-03
 
 The game actually runs on arm64. Verified on an AYN Thor end to end: title screen, memory card read,

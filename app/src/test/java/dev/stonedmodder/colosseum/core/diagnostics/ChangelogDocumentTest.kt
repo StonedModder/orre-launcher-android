@@ -1,5 +1,6 @@
 package dev.stonedmodder.colosseum.core.diagnostics
 
+import dev.stonedmodder.colosseum.BuildConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -72,7 +73,7 @@ class ChangelogDocumentTest {
     }
 
     @Test
-    fun `the changelog shipped in the APK parses to its two releases`() {
+    fun `the changelog shipped in the APK is newest first and lists this release`() {
         val asset = listOf(
             File("src/main/assets/changelog.json"),
             File("app/src/main/assets/changelog.json")
@@ -80,8 +81,21 @@ class ChangelogDocumentTest {
         assumeTrue("changelog asset not found from the test working directory", asset != null)
 
         val changelog = ChangelogDocument.parse(asset!!.readText())
+        val versions = changelog.releases.map { it.version }
 
-        assertEquals(listOf("0.2.0", "0.1.0"), changelog.releases.map { it.version })
-        assertTrue(changelog.releases.first().launcher.isNotEmpty())
+        // The shipped file must carry the version this build reports, or "What's new" opens on an
+        // older release and the player is told about work that shipped two versions ago. Debug
+        // builds carry a "-debug" suffix that the changelog never uses, so it is stripped first.
+        val buildVersion = BuildConfig.VERSION_NAME.substringBefore('-')
+        assertTrue(
+            "bundled changelog has no entry for $buildVersion (has $versions)",
+            versions.contains(buildVersion)
+        )
+        // Newest first: the screen shows the head of this list.
+        assertEquals(buildVersion, versions.first())
+        // Every entry renders something; an empty notes list is a blank card.
+        changelog.releases.forEach { release ->
+            assertTrue("release ${release.version} has no notes", release.launcher.isNotEmpty())
+        }
     }
 }
