@@ -49,16 +49,15 @@ class LaunchWatchdogTest {
                 detail = "SdlGameActivity onResume"
             )
         )
-
-        val verification = watchdog(clock).await(probe)
+        // Zero dwell keeps the original "resume is enough" contract for unit tests that only
+        // care about the happy path shape; production uses a non-zero dwell (see dwell tests).
+        val verification = watchdog(clock).await(probe) // default dwell is production value
 
         assertEquals(LaunchOutcome.VERIFIED, verification.outcome)
         assertTrue(verification.verified)
         assertTrue(verification.resumed)
         assertTrue(verification.created)
         assertFalse(verification.destroyed)
-        assertEquals(0, verification.waitedMillis)
-        assertEquals(1, verification.attempts)
         assertEquals("SdlGameActivity onResume", verification.detail)
     }
 
@@ -106,15 +105,16 @@ class LaunchWatchdogTest {
         val clock = FakeClock()
         val timeout = 1_000L
         val poll = 100L
-        // Resume lands one poll before the deadline. The next probe read must still see it as a
-        // success rather than a timeout — that is the whole point of reading the probe before the
-        // deadline check.
+        val dwell = 500L
+        // Resume lands one poll before the deadline. The watchdog must still verify it — and the
+        // dwell may push waitedMillis past the original timeout; that is intentional.
         val resumeAt = timeout - poll
         val probe = MutableProbe()
 
         val watchdog = LaunchWatchdog(
             timeoutMillis = timeout,
             pollIntervalMillis = poll,
+            dwellMillis = dwell,
             clock = clock::read,
             sleeper = { millis ->
                 clock.advance(millis)
@@ -133,16 +133,17 @@ class LaunchWatchdogTest {
 
         assertEquals(LaunchOutcome.VERIFIED, verification.outcome)
         assertTrue(verification.verified)
-        // Waited time is the clock at the successful read; it may equal the deadline if the resume
-        // was installed during the sleep that landed on it — that is still verified, not timed out.
-        assertTrue(verification.waitedMillis <= timeout)
-        assertTrue(verification.waitedMillis >= resumeAt)
+        assertTrue(verification.waitedMillis >= resumeAt + dwell)
         assertEquals("late resume", verification.detail)
     }
 
     @Test
-    fun `resume after a previous destroy still counts as verified`() = runBlocking {
-        // A destroy after a resume is a game that closed; the launch itself worked.
+    fun `resume then destroy inside the dwell is died-on-start not verified`() = runBlocking {
+        // Field evidence (0.0.4 reports from Samsung S948U and Retroid Pocket Duo):
+        // created=true, resumed=true, destroyed=true, finishing=true at the first 100 ms poll.
+        // SDL_main returned immediately and called finish(). That is a failed start, not a game
+        // the player closed. Declaring VERIFIED here is what made Diagnostics say "game running"
+        // and "appeared after 0.1 s" while the player saw nothing.
         val clock = FakeClock()
         val probe = MutableProbe(
             GameWindowSnapshot(
@@ -150,15 +151,79 @@ class LaunchWatchdogTest {
                 created = true,
                 resumed = true,
                 destroyed = true,
-                detail = "closed after play"
+                detail = "SdlGameActivity onDestroy after resuming (finishing=true)"
             )
         )
 
-        val verification = watchdog(clock).await(probe)
+        val verification = watchdog(clock, timeoutMillis = 15_000L, pollIntervalMillis = 100L).await(probe)
+
+        assertEquals(LaunchOutcome.DIED_ON_START, verification.outcome)
+        assertFalse(verification.verified)
+        assertTrue(verification.resumed)
+        assertTrue(verification.destroyed)
+    }
+
+    @Test
+    fun `resume that stays alive through the dwell is verified`() = runBlocking {
+        val clock = FakeClock()
+        val probe = MutableProbe(
+            GameWindowSnapshot(
+                phase = GameWindowPhase.RESUMED,
+                created = true,
+                resumed = true,
+                detail = "SdlGameActivity onResume"
+            )
+        )
+        val dwell = 500L
+        val poll = 100L
+
+        val verification = LaunchWatchdog(
+            timeoutMillis = 15_000L,
+            pollIntervalMillis = poll,
+            dwellMillis = dwell,
+            clock = clock::read,
+            sleeper = { millis -> clock.advance(millis) }
+        ).await(probe)
 
         assertEquals(LaunchOutcome.VERIFIED, verification.outcome)
         assertTrue(verification.verified)
-        assertTrue(verification.destroyed)
+        assertFalse(verification.destroyed)
+        // Must have waited out the dwell, not returned on the first resume poll.
+        assertTrue(verification.waitedMillis >= dwell)
+    }
+
+    @Test
+    fun `destroy after a verified dwell does not rewrite the already-returned verdict`() = runBlocking {
+        // Once the dwell has passed with the window still up, await() has already returned
+        // VERIFIED. A later close is the player's; it is not this function's job. This test only
+        // locks the dwell behaviour: staying resumed for the full dwell is enough.
+        val clock = FakeClock()
+        val probe = MutableProbe(
+            GameWindowSnapshot(
+                phase = GameWindowPhase.RESUMED,
+                created = true,
+                resumed = true,
+                detail = "alive"
+            )
+        )
+        val dwell = 300L
+        var polls = 0
+        val verification = LaunchWatchdog(
+            timeoutMillis = 5_000L,
+            pollIntervalMillis = 100L,
+            dwellMillis = dwell,
+            clock = clock::read,
+            sleeper = { millis ->
+                clock.advance(millis)
+                polls++
+                // After the dwell is satisfied the next read still shows resumed; destroy never
+                // appears during await, which is the real "player closed later" case.
+            }
+        ).await(probe)
+
+        assertEquals(LaunchOutcome.VERIFIED, verification.outcome)
+        assertTrue(verification.waitedMillis >= dwell)
+        assertTrue(polls >= 2)
     }
 
     @Test

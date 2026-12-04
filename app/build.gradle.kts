@@ -25,8 +25,8 @@ android {
         applicationId = "dev.stonedmodder.colosseum"
         minSdk = 30
         targetSdk = 34
-        versionCode = 4
-        versionName = "0.0.4"
+        versionCode = 5
+        versionName = "0.0.5"
         resourceConfigurations += listOf("en")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

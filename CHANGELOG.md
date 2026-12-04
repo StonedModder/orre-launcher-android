@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.0.5 — 2026-12-04
+
+### Fixed
+
+- **The game died instantly on fresh installs, and Diagnostics lied about it.** The stager wrote
+  the disc to `files/discs/<original-name>.iso`. The native core opens exactly one path:
+  `files/disc.iso`. Those two never met, so `SDL_main` returned in ~100 ms, SDL called `finish()`,
+  and the watchdog still reported "game-verified" because it had seen `onResume` before
+  `onDestroy`. Field reports from a Samsung Galaxy S25 Ultra (Android 17) and a Retroid Pocket Duo
+  (Android 16) both logged `resumed=true, destroyed=true, finishing=true` at 100 ms while the player
+  saw nothing. The AYN Thor hid the bug because a development push had left a real `disc.iso`
+  behind.
+- **Placement:** before every start (and after every successful stage) the launcher now hard-links
+  or copies the verified staged file to `files/disc.iso`, and sets `COLO_DISC` in-process as a
+  second path the core already understands.
+- **Watchdog dwell:** a resume must stay up for 500 ms before it counts as verified. A destroy
+  inside that window is `game-died-on-start`, not success. Diagnostics no longer claims the game
+  is running when the activity has already finished itself.
+
 ## 0.0.4 — 2026-12-04
 
 You can now tell us when the game does not start. Settings → Diagnostics has one **Send report**

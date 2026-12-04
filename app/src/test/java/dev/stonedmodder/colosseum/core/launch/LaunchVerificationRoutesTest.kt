@@ -56,13 +56,13 @@ class LaunchVerificationRoutesTest {
     }
 
     @Test
-    fun `died on start is not ok and points at the native library`() {
+    fun `died on start is not ok and points at a boot that exited`() {
         val result = launcher.watched("b2", "GC6E01", verification(LaunchOutcome.DIED_ON_START))
 
         assertFalse(result.ok)
         assertEquals(LaunchRoute.GAME_DIED_ON_START, result.route)
         assertTrue(result.message!!.contains("closed as soon as it started"))
-        assertTrue(result.message!!.contains("native library"))
+        assertTrue(result.message!!.contains("disc.iso") || result.message!!.contains("Diagnostics"))
         assertTrue(result.message!!.contains("build b2"))
     }
 

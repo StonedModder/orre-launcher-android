@@ -3,6 +3,16 @@
   "note": "What's new for the Android app. The desktop launcher keeps its own changelog; this file only describes the port.",
   "releases": [
     {
+      "version": "0.0.5",
+      "date": "2026-12-04",
+      "title": "The disc the core actually opens",
+      "changes": [
+        "Fixed a fresh-install launch failure: the staged disc lived under files/discs/<name>.iso while the native core only opens files/disc.iso. Play now places disc.iso (hard link or copy) and sets COLO_DISC before starting the game.",
+        "The launch watchdog no longer reports success when the game activity resumes and immediately destroys itself. A resume must stay up for half a second; otherwise Diagnostics shows died-on-start instead of game-verified.",
+        "Field reports from Samsung (Android 17) and Retroid Pocket Duo (Android 16) on 0.0.4 both showed resumed=true destroyed=true finishing=true at 100 ms while the player saw nothing \u2014 that path is fixed."
+      ]
+    },
+    {
       "version": "0.0.4",
       "date": "2026-12-04",
       "title": "Tell us when it does not start",

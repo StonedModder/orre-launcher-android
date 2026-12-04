@@ -19,6 +19,8 @@ import dev.stonedmodder.colosseum.core.LaunchResult
 import dev.stonedmodder.colosseum.core.NativeCore
 import dev.stonedmodder.colosseum.core.NativeCoreMessages
 import dev.stonedmodder.colosseum.core.StagedDisc
+import dev.stonedmodder.colosseum.core.disc.CoreDiscPlacement
+import dev.stonedmodder.colosseum.core.disc.CoreDiscPlacementException
 
 /** A start that did not happen, with a line the player can read. */
 class PortLaunchException(message: String, cause: Throwable? = null) : Exception(message, cause)
@@ -143,9 +145,10 @@ class NativePortLauncher(private val starter: NativePortStarter) {
             LaunchOutcome.DIED_ON_START -> LaunchResult(
                 ok = false,
                 route = LaunchRoute.GAME_DIED_ON_START,
-                message = "The game closed as soon as it started (build $buildId, disc $disc). Its " +
-                    "native library most likely failed to load. Reinstall the port build, or try " +
-                    "another copy of the disc."
+                message = "The game closed as soon as it started (build $buildId, disc $disc). " +
+                    "The native boot exited before the window stayed up — often a missing or " +
+                    "unreadable disc.iso, or a core that will not load on this device. Open " +
+                    "Diagnostics, send a report, and try copying the disc again."
             )
             LaunchOutcome.NO_WINDOW -> LaunchResult(
                 ok = false,
@@ -196,14 +199,28 @@ class AndroidNativePortStarter(
         // A failure to write must not stop the game: the core then runs on whatever it read last,
         // which is the previous settings rather than nothing.
         runCatching { settings?.write(settings.read()) }
+
+        // The core opens files/disc.iso (colo_android_disc). The stager wrote files/discs/<name>.iso.
+        // Without this step those two never meet and SDL_main returns in ~100 ms on a fresh install.
+        val staged = java.io.File(discPath)
+        val placed = try {
+            CoreDiscPlacement.ensure(staged, context.filesDir)
+        } catch (error: CoreDiscPlacementException) {
+            throw PortLaunchException(error.message ?: "The disc could not be prepared for the game.", error)
+        }
+        // Belt and suspenders: colo_android_disc() prefers COLO_DISC over the default name. Setting
+        // it in this process is enough — SdlGameActivity runs in-process, and getenv sees it.
+        runCatching {
+            android.system.Os.setenv("COLO_DISC", placed.absolutePath, true)
+        }
+
         // Forget the last session before the new one, so a game that resumed last time cannot vouch
         // for a start that never produced a window.
         observer?.reset()
         val intent = Intent(context, SdlGameActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             // SdlGameActivity is SDL's own activity: it loads libsms_port.so and calls SDL_main on
-            // its thread. The port finds the disc in the app's internal storage (host/android_main.c),
-            // so there is nothing to pass — the GameActivity extras belong to the Compose preview.
+            // its thread. The disc is now at files/disc.iso (and COLO_DISC); nothing else to pass.
         }
         try {
             context.startActivity(intent)

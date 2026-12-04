@@ -21,6 +21,7 @@ import dev.stonedmodder.colosseum.core.NativeCore
 import dev.stonedmodder.colosseum.core.Settings
 import dev.stonedmodder.colosseum.core.StagedDisc
 import dev.stonedmodder.colosseum.core.disc.DiscReader
+import dev.stonedmodder.colosseum.core.disc.CoreDiscPlacement
 import dev.stonedmodder.colosseum.core.disc.DiscStager
 import dev.stonedmodder.colosseum.core.install.CoreInstallMessages
 import dev.stonedmodder.colosseum.core.install.InstallOutcome
@@ -571,6 +572,18 @@ class LauncherRepositoryImpl(
                 )
             }
             writeStaged(staged)
+            // Point files/disc.iso at the verified copy now, not only at launch: the core opens
+            // that single name, and a player who stages then force-stops before Play still needs it.
+            runCatching {
+                CoreDiscPlacement.ensure(java.io.File(staged.path), filesDir)
+            }.onFailure { error ->
+                log.log(
+                    LogLevel.WARN,
+                    "Disc copy is verified but disc.iso could not be prepared yet: " +
+                        (error.message ?: "unknown error") +
+                        ". Play will retry."
+                )
+            }
             mutable.update { it.copy(staged = staged, storage = storageNow()) }
             log.finishTask("Copied ${Format.bytes(staged.bytes)} into app storage.")
             log.log(LogLevel.INFO, "Disc copy verified: ${staged.path} (${Format.bytes(staged.bytes)}).")
