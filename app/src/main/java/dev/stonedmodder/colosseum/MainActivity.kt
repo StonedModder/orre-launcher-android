@@ -35,6 +35,7 @@ import dev.stonedmodder.colosseum.core.StartPage
 import dev.stonedmodder.colosseum.core.data.AppContainer
 import dev.stonedmodder.colosseum.core.diagnostics.CrashReport
 import dev.stonedmodder.colosseum.core.diagnostics.CrashReports
+import dev.stonedmodder.colosseum.core.diagnostics.DurableCrashStore
 import dev.stonedmodder.colosseum.core.diagnostics.DiagnosticsExporter
 import dev.stonedmodder.colosseum.core.diagnostics.LogcatCrashSource
 import dev.stonedmodder.colosseum.core.report.ReportSender
@@ -195,7 +196,19 @@ class MainActivity : ComponentActivity() {
         pendingReopen = intent.getBooleanExtra(EXTRA_REOPEN_COMPANION, false)
         lifecycleScope.launch { repository.refresh() }
         lifecycleScope.launch(Dispatchers.IO) {
-            crashReport = runCatching { CrashReports.latest(LogcatCrashSource()) }.getOrNull()
+            crashReport = runCatching {
+                val store = DurableCrashStore(filesDir)
+                val fromLogcat = CrashReports.latest(LogcatCrashSource())
+                if (fromLogcat != null) {
+                    store.save(fromLogcat)
+                    fromLogcat
+                } else {
+                    // Process died with the previous crash; logcat may have rotated. The file is
+                    // whatever we managed to cache the last time Diagnostics (or a cold start)
+                    // still saw the block.
+                    CrashReports.latest(store.asSource())
+                }
+            }.getOrNull()
         }
 
         secondScreen = SecondScreenController(

@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.0.6 — 2026-12-04
+
+### Fixed
+
+- **Diagnostics never saw Android native crashes.** The core's fault handler
+  (`host/android_crash.c`) prints `crash: SIGSEGV (bad memory access) at 0x…: …`
+  under tag `Colosseum`. The launcher only knew the desktop grammar
+  (`crash: signal 11 at … pc=… in symbol+off`). Every real device crash therefore
+  matched nothing, and the report said "No native crash" while logcat held a full
+  register dump. Both grammars are accepted now, and multi-line Android blocks
+  (fault + pc + regs) are joined into one record.
+- **Crash cache.** The last crash block is written to
+  `files/last-native-crash.logcat.txt` the moment Diagnostics (or a cold start)
+  can still read it from logcat, so a later report still has it after process death
+  and logcat rotation.
+- **Empty event log after a crash is expected.** A native crash ends the process
+  (`_exit`); the in-memory session log dies with it. The report now says so
+  instead of looking like "the launcher logged nothing".
+
 ## 0.0.5 — 2026-12-04
 
 ### Fixed

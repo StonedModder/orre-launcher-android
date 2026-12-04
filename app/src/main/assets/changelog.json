@@ -3,6 +3,16 @@
   "note": "What's new for the Android app. The desktop launcher keeps its own changelog; this file only describes the port.",
   "releases": [
     {
+      "version": "0.0.6",
+      "date": "2026-12-04",
+      "title": "Diagnostics can finally read Android crashes",
+      "changes": [
+        "Fixed Diagnostics reporting No native crash on every real Android fault: the parser only knew the desktop crash line shape, not the Android one (SIGSEGV at 0x\u2026 / pc / fault).",
+        "The last crash block is now cached under files/last-native-crash.logcat.txt so it survives process death and logcat rotation.",
+        "Empty event log after a crash is expected and called out \u2014 a native crash ends the process, so the in-memory session log dies with it."
+      ]
+    },
+    {
       "version": "0.0.5",
       "date": "2026-12-04",
       "title": "The disc the core actually opens",

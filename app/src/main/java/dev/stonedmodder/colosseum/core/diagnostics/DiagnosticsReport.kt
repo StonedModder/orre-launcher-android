@@ -208,6 +208,7 @@ object DiagnosticsReport {
                 // An empty buffer is a fact worth stating: it means the log was cleared, or the
                 // process was restarted, and no earlier attempt can be inspected.
                 appendLine("(empty — nothing has been logged since the app started)")
+                appendLine("(a native crash ends the process; any lines from before the crash die with it)")
             } else {
                 log.forEach { appendLine(logLine(it)) }
             }
@@ -301,8 +302,11 @@ object DiagnosticsReport {
     private fun StringBuilder.appendCrash(crash: CrashReport?) {
         if (crash == null) {
             // Clean, not an error: most reports arrive from a launch that refused before the core
-            // ever loaded.
-            appendLine("No native crash in this session's log.")
+            // ever loaded. When a crash *did* happen, host/android_crash.c prints under tag
+            // Colosseum; if this line still shows, logcat no longer holds that block and no
+            // durable cache was written either.
+            appendLine("No native crash in logcat or the on-device crash cache.")
+            appendLine("(If the game died mid-save, open Diagnostics once immediately after relaunch so the crash block can be cached before logcat rotates.)")
             return
         }
         val signal = crash.signal

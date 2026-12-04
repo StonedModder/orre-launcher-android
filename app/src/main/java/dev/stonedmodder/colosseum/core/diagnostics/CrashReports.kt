@@ -82,7 +82,7 @@ object CrashReports {
     private const val CONTEXT_AFTER = 40
 
     /**
-     * The newest `crash:` line from [source] for [tag], or null when there is none.
+     * The newest crash from [source] for [tag], or null when there is none.
      *
      * [tag] filters the buffer to the core's own output; an empty tag accepts any line, which is
      * what the crash buffer needs on a device that drops the tag column.
@@ -90,22 +90,53 @@ object CrashReports {
     fun latest(source: CrashLogSource, tag: String = LogcatCrashSource.DEFAULT_TAG): CrashReport? =
         latest(source.dump(), tag)
 
-    /** Pure overload: selects from [lines] without touching the device. */
+    /**
+     * Pure overload: selects from [lines] without touching the device.
+     *
+     * Android's fault handler spreads one crash across many `crash:` lines (fault, pc, sp, regs).
+     * The newest *block* of such lines is joined into one [CrashSignal] so the PC and the fault
+     * address both survive; a single-line desktop crash still works unchanged.
+     */
     fun latest(
         lines: List<String>,
         tag: String = LogcatCrashSource.DEFAULT_TAG,
         now: Long = System.currentTimeMillis()
     ): CrashReport? {
-        val index = (lines.indices).reversed().firstOrNull { i ->
-            val line = lines[i]
-            (tag.isEmpty() || line.contains(tag)) && CrashSignal.parse(line) != null
+        val tagged = lines.mapIndexedNotNull { i, line ->
+            if (tag.isEmpty() || line.contains(tag)) i to line else null
+        }
+        if (tagged.isEmpty()) return null
+
+        // Walk newest-first; the first parseable crash line anchors the block.
+        val anchor = tagged.asReversed().firstOrNull { (_, line) ->
+            CrashSignal.parse(line) != null
         } ?: return null
-        val signal = CrashSignal.parse(lines[index]) ?: return null
-        val start = (index - CONTEXT_BEFORE).coerceAtLeast(0)
-        val end = (index + CONTEXT_AFTER + 1).coerceAtMost(lines.size)
+        val anchorIndex = anchor.first
+
+        // Expand to the contiguous run of crash: lines around the anchor (same tag filter).
+        var blockStart = anchorIndex
+        var blockEnd = anchorIndex
+        fun isCrashLine(i: Int): Boolean {
+            val line = lines.getOrNull(i) ?: return false
+            if (tag.isNotEmpty() && !line.contains(tag)) return false
+            return line.contains("crash:")
+        }
+        while (blockStart > 0 && isCrashLine(blockStart - 1)) blockStart--
+        while (blockEnd + 1 < lines.size && isCrashLine(blockEnd + 1)) blockEnd++
+
+        val parts = (blockStart..blockEnd).mapNotNull { CrashSignal.parse(lines[it]) }
+        val signal = CrashSignal.merge(parts) ?: return null
+
+        val start = (blockStart - CONTEXT_BEFORE).coerceAtLeast(0)
+        val end = (blockEnd + CONTEXT_AFTER + 1).coerceAtMost(lines.size)
+        // Prefer the fault / panic line as the raw marker; fall back to the anchor.
+        val raw = (blockStart..blockEnd).map { lines[it].trim() }
+            .firstOrNull { it.contains("crash:") && !it.contains("crash: x") && !it.contains("crash: r") }
+            ?: lines[anchorIndex].trim()
+
         return CrashReport(
             signal = signal,
-            rawLine = lines[index].trim(),
+            rawLine = raw,
             context = lines.subList(start, end).map { it.trimEnd() },
             capturedAt = now
         )

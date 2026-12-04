@@ -215,7 +215,7 @@ class DiagnosticsReportTest {
     @Test
     fun `no crash renders cleanly and is not an error`() {
         val text = report(crash = null)
-        assertTrue(text.contains("No native crash in this session's log."))
+        assertTrue(text.contains("No native crash in logcat or the on-device crash cache."))
         assertFalse(text.contains("SIGSEGV"))
         assertFalse(text.contains("program counter"))
     }
