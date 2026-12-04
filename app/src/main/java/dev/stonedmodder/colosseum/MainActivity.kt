@@ -33,10 +33,11 @@ import dev.stonedmodder.colosseum.core.SaveSlot
 import dev.stonedmodder.colosseum.core.SecondScreenMode
 import dev.stonedmodder.colosseum.core.StartPage
 import dev.stonedmodder.colosseum.core.data.AppContainer
+import dev.stonedmodder.colosseum.core.diagnostics.CrashReport
 import dev.stonedmodder.colosseum.core.diagnostics.CrashReports
 import dev.stonedmodder.colosseum.core.diagnostics.DiagnosticsExporter
 import dev.stonedmodder.colosseum.core.diagnostics.LogcatCrashSource
-import dev.stonedmodder.colosseum.core.github.GitHubIssueSubmitter
+import dev.stonedmodder.colosseum.core.report.ReportSender
 import dev.stonedmodder.colosseum.core.install.InstallOutcome
 import dev.stonedmodder.colosseum.display.CompanionReopenAffordance
 import dev.stonedmodder.colosseum.display.SecondScreenController
@@ -52,6 +53,7 @@ import dev.stonedmodder.colosseum.ui.nav.ShellNavHost
 import dev.stonedmodder.colosseum.ui.nav.ShellNavigator
 import dev.stonedmodder.colosseum.ui.nav.ShellRoute
 import dev.stonedmodder.colosseum.ui.theme.ColosseumTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -114,8 +116,18 @@ class MainActivity : ComponentActivity() {
     @Volatile
     private var lastLaunch: LaunchResult? = null
 
-    /** Builds GitHub issue drafts / URL fallbacks. Stateless; safe to keep one. */
-    private val githubSubmitter by lazy { GitHubIssueSubmitter() }
+    /** Posts a diagnostics report to the developer. No account is involved on either end. */
+    private val reportSender by lazy { ReportSender() }
+
+    /**
+     * The newest native crash, read once per process.
+     *
+     * Loaded in [onCreate] on an IO thread rather than inside the composition: scanning logcat is a
+     * few milliseconds of file reading that must not run on the first frame, and the value only
+     * changes when the game dies, which always means a fresh process anyway.
+     */
+    @Volatile
+    private var crashReport: CrashReport? = null
 
     /**
      * `.iso`, `.gcm` and `.ciso` have no registered MIME type on Android, so the picker opens wide
@@ -182,6 +194,9 @@ class MainActivity : ComponentActivity() {
 
         pendingReopen = intent.getBooleanExtra(EXTRA_REOPEN_COMPANION, false)
         lifecycleScope.launch { repository.refresh() }
+        lifecycleScope.launch(Dispatchers.IO) {
+            crashReport = runCatching { CrashReports.latest(LogcatCrashSource()) }.getOrNull()
+        }
 
         secondScreen = SecondScreenController(
             activity = this,
@@ -229,13 +244,7 @@ class MainActivity : ComponentActivity() {
                             DiagnosticsScreen(
                                 state = state,
                                 log = lines,
-                                crash = remember {
-                                    // One logcat pass when the screen is first opened this composition.
-                                    // A fresh open after leaving and returning re-reads.
-                                    runCatching {
-                                        CrashReports.latest(LogcatCrashSource())
-                                    }.getOrNull()
-                                },
+                                crash = crashReport,
                                 lastLaunch = lastLaunch,
                                 onBack = { nav.back() },
                                 onShare = { report ->
@@ -245,19 +254,29 @@ class MainActivity : ComponentActivity() {
                                 onCopy = { report ->
                                     DiagnosticsExporter.copyToClipboard(this@MainActivity, report)
                                 },
-                                onSendToGitHub = { report -> githubSubmitter.send(report) },
-                                onOpenUrl = { url ->
-                                    runCatching {
-                                        startActivity(
-                                            Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        )
-                                    }.onFailure {
-                                        repository.log(
-                                            LogLevel.WARN,
-                                            "Could not open GitHub: ${it.message ?: it.javaClass.simpleName}"
-                                        )
+                                onSendReport = { report ->
+                                    val crash = crashReport
+                                    val launch = lastLaunch
+                                    val summary = buildString {
+                                        append("Orre Launcher ").append(state.appVersion.ifBlank { "?" })
+                                        state.disc?.let { append(" · ").append(it.gameId) }
+                                        append(" · ").append(android.os.Build.MANUFACTURER)
+                                        append(' ').append(android.os.Build.MODEL)
+                                        if (crash != null) {
+                                            append(" · CRASH ").append(crash.signal.signalName)
+                                        } else {
+                                            append(" · no crash")
+                                        }
+                                        launch?.let {
+                                            append(" · launch: ")
+                                            append(if (it.ok) "ok" else it.route.ifBlank { "failed" })
+                                        }
                                     }
+                                    reportSender.send(
+                                        report = report,
+                                        summary = summary,
+                                        filename = "orre-diagnostics-${state.appVersion.ifBlank { "build" }}.txt"
+                                    )
                                 }
                             )
                         }

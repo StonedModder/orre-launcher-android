@@ -101,7 +101,7 @@ sealed interface ShellRoute {
     }
 
     /**
-     * The build report: what this install is, what it found broken, and the GitHub submission.
+     * The build report: what this install is, what it found broken, and the one-tap send.
      *
      * It sits with [About] / [Changelog] / [CrashReports] rather than with the five settings pages
      * because it is not a setting — it is a read-mostly page about the build, reached from the

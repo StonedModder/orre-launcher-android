@@ -30,14 +30,21 @@ android {
         resourceConfigurations += listOf("en")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        // Maintainer-only: -PORRE_GITHUB_TOKEN=… or env ORRE_GITHUB_TOKEN. Public builds leave
-        // this empty; Diagnostics then opens a pre-filled GitHub issue URL in the browser instead
-        // of posting with a token that would be public inside the APK.
-        val githubToken = (project.findProperty("ORRE_GITHUB_TOKEN") as String?)
+        // Where Diagnostics sends a report. A webhook URL accepts a POST from anyone holding it, so
+        // a player never signs into anything — that is the whole point of this path. The URL is the
+        // credential, so it is compiled in per build and rotated by rebuilding, not by asking users
+        // to log in. Kept out of the repo: read from keys/orre-report-webhook.url, then a Gradle
+        // property, then the environment.
+        val webhookFile = rootProject.file("../keys/orre-report-webhook.url")
+        val reportWebhook = (project.findProperty("ORRE_REPORT_WEBHOOK") as String?)
             ?.takeIf { it.isNotBlank() }
-            ?: System.getenv("ORRE_GITHUB_TOKEN")
+            ?: System.getenv("ORRE_REPORT_WEBHOOK")?.takeIf { it.isNotBlank() }
+            ?: webhookFile.takeIf { it.isFile }
+                ?.readText()
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
             ?: ""
-        buildConfigField("String", "ORRE_GITHUB_TOKEN", "\"${githubToken.replace("\"", "\\\"")}\"")
+        buildConfigField("String", "ORRE_REPORT_WEBHOOK", "\"${reportWebhook.replace("\"", "\\\"")}\"")
     }
 
     externalNativeBuild {

@@ -12,6 +12,11 @@ captures/
 *.aab
 *.keystore
 
+# Signing material and the diagnostics webhook URL live beside the repo in
+# ../keys/. Nothing in there may ever be committed.
+keys/
+*.url
+
 # Node (web build)
 node_modules/
 web/dist/

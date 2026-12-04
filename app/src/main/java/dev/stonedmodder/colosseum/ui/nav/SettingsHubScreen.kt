@@ -42,8 +42,8 @@ import dev.stonedmodder.colosseum.ui.main.components.SectionLabel
  *
  * The "This build" group is the same shape and reads top to bottom as "what is this" → "what
  * changed" → "what broke" → "tell us": About, What's new, Crash reports, Diagnostics. Diagnostics is
- * the one that leaves the device (it opens a GitHub issue), so it sits last, where a d-pad reaches
- * it deliberately rather than on the way to something else.
+ * the one that leaves the device (it sends a report with no account or sign-in), so it sits last,
+ * where a d-pad reaches it deliberately rather than on the way to something else.
  *
  * Every row is a single focus target (`Surface(onClick = …)` supplies both the click and the focus
  * node — no separate `focusable()`, which would give Compose two targets for one row).
@@ -103,7 +103,7 @@ fun SettingsHubScreen(
             )
             ShellNavRow(
                 label = "Diagnostics",
-                description = "Build report, checks, and file a GitHub issue",
+                description = "Build report, checks, and one-tap send to the developer",
                 icon = ShellRouteIcons.diagnostics,
                 onClick = { onOpen(ShellRoute.Diagnostics) }
             )

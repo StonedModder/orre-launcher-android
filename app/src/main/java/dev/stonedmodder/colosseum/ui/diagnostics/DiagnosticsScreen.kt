@@ -59,8 +59,7 @@ import dev.stonedmodder.colosseum.core.diagnostics.CrashReport
 import dev.stonedmodder.colosseum.core.diagnostics.DiagnosticsDevice
 import dev.stonedmodder.colosseum.core.diagnostics.DiagnosticsFacts
 import dev.stonedmodder.colosseum.core.diagnostics.DiagnosticsReport
-import dev.stonedmodder.colosseum.core.github.GitHubSubmitResult
-import dev.stonedmodder.colosseum.core.github.SendOutcome
+import dev.stonedmodder.colosseum.core.report.ReportSendResult
 import dev.stonedmodder.colosseum.ui.theme.ColosseumTheme
 import dev.stonedmodder.colosseum.ui.theme.Dimens
 import dev.stonedmodder.colosseum.ui.theme.OrreColors
@@ -82,9 +81,8 @@ private const val COPIED_MILLIS = 2_000L
  * @param onShare receives the finished report text; the host builds the `ACTION_SEND` intent
  *   (`DiagnosticsExporter.export(...).intent` does that).
  * @param onCopy receives the same text for the clipboard.
- * @param onSendToGitHub receives the report and returns what happened (API post or browser URL).
- *   Null hides the GitHub button entirely — only used by previews.
- * @param onOpenUrl opens a URL in the browser (the pre-filled issue link).
+ * @param onSendReport sends the report and returns what happened. Null hides the send button
+ *   entirely — only used by previews.
  * @param facts device readings for a preview or a test; null means read them from the device.
  * @param generatedAt the report's timestamp, a parameter so a preview is stable.
  */
@@ -97,8 +95,7 @@ fun DiagnosticsScreen(
     onBack: () -> Unit,
     onShare: (String) -> Unit,
     onCopy: (String) -> Unit,
-    onSendToGitHub: (suspend (String) -> SendOutcome)? = null,
-    onOpenUrl: (String) -> Unit = {},
+    onSendReport: (suspend (String) -> ReportSendResult)? = null,
     modifier: Modifier = Modifier,
     facts: DiagnosticsFacts? = null,
     generatedAt: Long = System.currentTimeMillis()
@@ -120,6 +117,7 @@ fun DiagnosticsScreen(
     var copied by remember { mutableStateOf(false) }
     var sending by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
+    var lastSendOk by remember { mutableStateOf(false) }
     LaunchedEffect(copied) {
         if (!copied) return@LaunchedEffect
         delay(COPIED_MILLIS)
@@ -154,21 +152,65 @@ fun DiagnosticsScreen(
             )
         }
 
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        // The headline action: one tap, no account, no login screen. It is first and filled because
+        // a player reporting "it just doesn't launch" should not have to work out which of three
+        // buttons is the one that actually tells someone.
+        if (onSendReport != null) {
             Button(
-                onClick = { onShare(report) },
+                enabled = !sending,
+                onClick = {
+                    sending = true
+                    status = null
+                    scope.launch {
+                        val result = try {
+                            withContext(Dispatchers.IO) { onSendReport(report) }
+                        } catch (t: Throwable) {
+                            sending = false
+                            status = t.message ?: t.javaClass.simpleName
+                            return@launch
+                        }
+                        sending = false
+                        status = result.message
+                        lastSendOk = result.succeeded
+                    }
+                },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = OrreColors.Accent,
                     contentColor = OrreColors.NameSelected
                 ),
                 modifier = Modifier.heightIn(min = Dimens.touchTarget)
             ) {
+                Icon(Icons.Filled.Upload, contentDescription = null)
+                Text(if (sending) "  Sending…" else "  Send report")
+            }
+            Text(
+                "One tap sends this report to the developer. No account, no sign-in, nothing to " +
+                    "type. It carries the versions, disc identity, settings, the last launch and " +
+                    "the log — never your save file or anything that identifies you.",
+                style = MaterialTheme.typography.bodySmall,
+                color = OrreColors.Sub
+            )
+        }
+
+        status?.let { msg ->
+            Text(
+                msg,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (lastSendOk) OrreColors.Good else OrreColors.Warn
+            )
+        }
+
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(
+                onClick = { onShare(report) },
+                modifier = Modifier.heightIn(min = Dimens.touchTarget)
+            ) {
                 Icon(Icons.Filled.Share, contentDescription = null)
-                Text("  Share diagnostics")
+                Text("  Share")
             }
             OutlinedButton(
                 onClick = {
@@ -178,7 +220,7 @@ fun DiagnosticsScreen(
                 modifier = Modifier.heightIn(min = Dimens.touchTarget)
             ) {
                 Icon(Icons.Filled.ContentCopy, contentDescription = null)
-                Text("  Copy to clipboard")
+                Text("  Copy")
             }
             if (copied) {
                 Text(
@@ -188,63 +230,12 @@ fun DiagnosticsScreen(
                 )
             }
         }
-
-        if (onSendToGitHub != null) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Button(
-                    enabled = !sending,
-                    onClick = {
-                        sending = true
-                        status = null
-                        scope.launch {
-                            val outcome = try {
-                                withContext(Dispatchers.IO) { onSendToGitHub(report) }
-                            } catch (t: Throwable) {
-                                sending = false
-                                status = t.message ?: t.javaClass.simpleName
-                                return@launch
-                            }
-                            sending = false
-                            status = outcome.result.message
-                            // Public builds always land here with NoToken and open the browser.
-                            // Failed API posts also fall through so the report still leaves the device.
-                            if (outcome.shouldOpenBrowser || outcome.result is GitHubSubmitResult.Created) {
-                                val url = when (val r = outcome.result) {
-                                    is GitHubSubmitResult.Created -> r.url.ifBlank { outcome.openUrl }
-                                    else -> outcome.openUrl
-                                }
-                                if (url.isNotBlank()) onOpenUrl(url)
-                            }
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = OrreColors.Band,
-                        contentColor = OrreColors.Name
-                    ),
-                    modifier = Modifier.heightIn(min = Dimens.touchTarget)
-                ) {
-                    Icon(Icons.Filled.Upload, contentDescription = null)
-                    Text(if (sending) "  Sending…" else "  Send to GitHub")
-                }
-            }
-            status?.let { msg ->
-                Text(
-                    msg,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (msg.startsWith("Report sent")) OrreColors.Good else OrreColors.Sub
-                )
-            }
-            Text(
-                "Send to GitHub opens a pre-filled issue in your browser. No account token is " +
-                    "stored in the app. Share and Copy still work offline.",
-                style = MaterialTheme.typography.bodySmall,
-                color = OrreColors.Sub
-            )
-        }
+        Text(
+            "Share and Copy work with no connection at all, for when sending fails or you would " +
+                "rather post it yourself.",
+            style = MaterialTheme.typography.bodySmall,
+            color = OrreColors.Sub
+        )
 
         Text(
             "The preview below is exactly what is shared, copied, or sent. Absolute file paths are " +

@@ -439,7 +439,7 @@ fun AboutSection(
         }
         HorizontalRule()
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { actions.openUrl("https://github.com/chasem-dev/colosseum-launcher/releases") }) {
+            Button(onClick = { actions.openUrl("https://github.com/StonedModder/orre-launcher-android/releases") }) {
                 Text("What's new")
             }
             TextButton(onClick = { actions.copyText(state.appVersion) }) { Text("Copy version") }
